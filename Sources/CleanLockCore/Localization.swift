@@ -86,15 +86,66 @@ public struct L10n: Sendable {
 
     public var unlockInstruction: String {
         pick(
-            en: "Hold down left and right Command keys for 3 seconds to unlock.",
-            zh: "同时按住左右 Command 键 3 秒即可解锁。"
+            en: "Hold both Command keys for 3s to unlock",
+            zh: "同时按住左右 Command 键 3 秒解锁"
         )
+    }
+
+    public var tryHoldingPrompt: String {
+        pick(
+            en: "Try pressing left & right ⌘ now to test",
+            zh: "现在就可以试试同时按住左右 ⌘ 键"
+        )
+    }
+
+    public var holdRightCommandNext: String {
+        pick(
+            en: "Left ⌘ pressed — now hold Right ⌘ too!",
+            zh: "已按下左 ⌘，再同时按住右 ⌘ 键！"
+        )
+    }
+
+    public var holdLeftCommandNext: String {
+        pick(
+            en: "Right ⌘ pressed — now hold Left ⌘ too!",
+            zh: "已按下右 ⌘，再同时按住左 ⌘ 键！"
+        )
+    }
+
+    public var practiceHoldingTitle: String {
+        pick(
+            en: "Great! Keep holding both ⌘ keys…",
+            zh: "很好！继续同时按住左右 ⌘ 键…"
+        )
+    }
+
+    public var practiceCompletedTitle: String {
+        pick(
+            en: "Unlock gesture ready! You can start cleaning now.",
+            zh: "已掌握解锁方式！现在可以放心开始清理。"
+        )
+    }
+
+    public var leftCommandLabel: String {
+        pick(en: "Left", zh: "左")
+    }
+
+    public var rightCommandLabel: String {
+        pick(en: "Right", zh: "右")
+    }
+
+    public var spaceKeyLabel: String {
+        pick(en: "Space", zh: "空格键")
+    }
+
+    public var hold3sBadge: String {
+        pick(en: "Hold 3s", zh: "长按 3 秒")
     }
 
     public var emergencyEscapeHint: String {
         pick(
-            en: "Backup escape: press Esc 5× quickly, or lock screen (Touch ID).",
-            zh: "应急解锁：连续快按 5 次 Esc，或按锁屏键（Touch ID）立即退出。"
+            en: "Backup escape: Esc 5× quickly · Touch ID lock",
+            zh: "应急退出：连按 5 次 Esc · 或按 Touch ID 锁屏"
         )
     }
 

@@ -14,12 +14,12 @@ private final class FirstMouseHostingView<Content: View>: NSHostingView<Content>
     }
 }
 
-/// 清理模式期间悬浮于屏幕底部的轻量化解锁提示与进度 HUD
+/// 清理模式期间悬浮于屏幕底部的可视化解锁 HUD
 ///
-/// - 平时保持极低干扰度，方便看清屏幕上的灰尘；
-/// - 同时按住左右 Command 键时高亮显示 3 秒环形解锁倒计时；
-/// - 连续点按 Esc 时实时显示 5× 应急逃生进度；
-/// - 显示安全自动解锁剩余倒计时；若未锁鼠标，单次点击即可立即解锁。
+/// - 内置与真实 Mac 键盘一致的左右 `⌘` 实体键帽，按压左/右 Command 时即时下沉点亮；
+/// - 同时按住左右 `⌘` 时立即高亮并展示 3 秒环形与水平进度倒计时；
+/// - 连续点按 Esc 时实时展示 5× 应急逃生进度；
+/// - 若未锁定鼠标，单次点击即可立即解锁。
 @MainActor
 public final class UnlockHUDController {
     private var panel: NSPanel?
@@ -37,10 +37,10 @@ public final class UnlockHUDController {
         let hostingView = FirstMouseHostingView(rootView: hudView)
         hostingView.translatesAutoresizingMaskIntoConstraints = false
 
-        let width: CGFloat = 432
-        let height: CGFloat = 114
+        let width: CGFloat = 456
+        let height: CGFloat = 158
         let originX = screen.frame.midX - width / 2
-        let originY = screen.visibleFrame.minY + 46
+        let originY = screen.visibleFrame.minY + 42
         let frame = NSRect(x: originX, y: originY, width: width, height: height)
 
         let panel = HUDPanel(
@@ -80,6 +80,8 @@ private struct UnlockHUDView: View {
 
     var body: some View {
         let l10n = coordinator.l10n
+        let leftPressed = coordinator.isLeftCommandPressed
+        let rightPressed = coordinator.isRightCommandPressed
         let isHolding = coordinator.isHoldingUnlockGesture
         let escCount = coordinator.emergencyEscapeTapCount
         let isEmergencyActive = escCount >= 2 && !isHolding
@@ -87,110 +89,171 @@ private struct UnlockHUDView: View {
             ? coordinator.unlockProgress
             : (isEmergencyActive ? Double(escCount) / 5.0 : 0.0)
         let mouseLocked = coordinator.activeOptions?.lockMouse ?? true
-        let highlighted = isHolding || isEmergencyActive
+        let anyKeyInteracting = isHolding || leftPressed || rightPressed || isEmergencyActive
 
-        HStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .stroke(Color.white.opacity(0.18), lineWidth: 4)
-                    .frame(width: 44, height: 44)
+        VStack(spacing: 11) {
+            // 顶部状态栏：状态图标 + 实时引导文案 + 自动解锁倒计时 / 解锁按钮
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .stroke(Color.white.opacity(0.18), lineWidth: 3)
+                        .frame(width: 30, height: 30)
 
-                Circle()
-                    .trim(from: 0, to: progress)
-                    .stroke(
-                        LinearGradient(
-                            colors: isEmergencyActive
-                                ? [Color.orange, Color.yellow]
-                                : [Color(red: 0.16, green: 0.68, blue: 1.0), Color(red: 0.22, green: 0.88, blue: 0.65)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        style: StrokeStyle(lineWidth: 4, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
-                    .frame(width: 44, height: 44)
-                    .animation(.linear(duration: 0.05), value: progress)
+                    Circle()
+                        .trim(from: 0, to: progress)
+                        .stroke(
+                            LinearGradient(
+                                colors: isEmergencyActive
+                                    ? [Color.orange, Color.yellow]
+                                    : [Color(red: 0.16, green: 0.72, blue: 1.0), Color(red: 0.22, green: 0.90, blue: 0.66)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            style: StrokeStyle(lineWidth: 3, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: 30, height: 30)
+                        .animation(.linear(duration: 0.05), value: progress)
 
-                Image(systemName: isHolding ? "lock.open.fill" : (isEmergencyActive ? "escape" : "sparkles"))
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(
-                        isHolding
-                            ? Color(red: 0.35, green: 0.90, blue: 0.72)
-                            : (isEmergencyActive ? Color.orange : .white.opacity(0.85))
-                    )
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text(
-                        isHolding
-                            ? l10n.holdingUnlockProgressTitle
-                            : (isEmergencyActive
-                                ? l10n.emergencyEscapeProgressText(current: escCount, total: 5)
-                                : l10n.cleaningActiveTitle)
-                    )
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-
-                    if let remaining = coordinator.autoUnlockRemainingSeconds, !highlighted {
-                        Text(l10n.autoUnlockCountdownText(remaining))
-                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.68))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.white.opacity(0.12), in: Capsule())
-                    }
+                    Image(systemName: isHolding ? "lock.open.fill" : (isEmergencyActive ? "escape" : "sparkles"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(
+                            isHolding
+                                ? Color(red: 0.35, green: 0.92, blue: 0.74)
+                                : (isEmergencyActive ? Color.orange : .white.opacity(0.9))
+                        )
                 }
 
-                if isHolding {
-                    Text(l10n.remainingSecondsText(coordinator.unlockRemainingSeconds))
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(Color(red: 0.52, green: 0.86, blue: 1.0))
-                } else {
-                    Text(mouseLocked ? l10n.unlockInstruction : l10n.dimOnlyEscHint)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.white.opacity(0.78))
-                        .lineLimit(2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(hudHeadline(l10n: l10n, left: leftPressed, right: rightPressed, holding: isHolding, escActive: isEmergencyActive, escCount: escCount))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
 
-                    if mouseLocked {
+                    if isHolding {
+                        Text(l10n.remainingSecondsText(coordinator.unlockRemainingSeconds))
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Color(red: 0.48, green: 0.88, blue: 1.0))
+                    } else {
                         Text(l10n.emergencyEscapeHint)
                             .font(.system(size: 10.5))
-                            .foregroundStyle(.white.opacity(0.52))
+                            .foregroundStyle(.white.opacity(0.58))
                             .lineLimit(1)
                     }
                 }
-            }
 
-            Spacer(minLength: 4)
+                Spacer(minLength: 6)
 
-            if !mouseLocked {
-                Button {
-                    coordinator.stopCleanup(reason: .manualButton)
-                } label: {
-                    Text(l10n.stopCleanupButton)
-                        .font(.system(size: 12, weight: .semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Color.accentColor)
-                        .foregroundStyle(.white)
-                        .clipShape(Capsule())
+                if !mouseLocked {
+                    Button {
+                        coordinator.stopCleanup(reason: .manualButton)
+                    } label: {
+                        Text(l10n.stopCleanupButton)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Color.accentColor)
+                            .foregroundStyle(.white)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                } else if let remaining = coordinator.autoUnlockRemainingSeconds, !isHolding {
+                    Text(l10n.autoUnlockCountdownText(remaining))
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.70))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.12), in: Capsule())
                 }
-                .buttonStyle(.plain)
             }
+
+            // 中部实时交互 Mac 左右 Command 键帽
+            HStack(spacing: 10) {
+                MacCommandKeycapView(
+                    side: .left,
+                    isPressed: leftPressed,
+                    isCompleted: progress >= 0.99,
+                    isDarkSurface: true,
+                    sideBadge: l10n.leftCommandLabel
+                )
+
+                MacSpacebarGhostView(
+                    label: l10n.spaceKeyLabel,
+                    isBothHeld: isHolding,
+                    isDarkSurface: true
+                )
+
+                MacCommandKeycapView(
+                    side: .right,
+                    isPressed: rightPressed,
+                    isCompleted: progress >= 0.99,
+                    isDarkSurface: true,
+                    sideBadge: l10n.rightCommandLabel
+                )
+            }
+
+            // 底部 3 秒水平进度条（直观展示还需按住多久）
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.14))
+
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: isEmergencyActive
+                                    ? [Color.orange, Color.yellow]
+                                    : [Color(red: 0.14, green: 0.70, blue: 1.0), Color(red: 0.22, green: 0.90, blue: 0.66)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: max(0, geo.size.width * progress))
+                        .animation(.linear(duration: 0.05), value: progress)
+                }
+            }
+            .frame(height: 5)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color.black.opacity(highlighted ? 0.88 : 0.72))
+                .fill(Color.black.opacity(anyKeyInteracting ? 0.90 : 0.76))
                 .overlay(
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(Color.white.opacity(highlighted ? 0.38 : 0.16), lineWidth: 1)
+                        .stroke(
+                            anyKeyInteracting
+                                ? Color(red: 0.25, green: 0.74, blue: 1.0).opacity(0.65)
+                                : Color.white.opacity(0.18),
+                            lineWidth: anyKeyInteracting ? 1.5 : 1
+                        )
                 )
         )
         .padding(8)
-        .opacity(highlighted ? 1.0 : (coordinator.activeOptions?.dimDisplays == true ? 0.58 : 0.96))
-        .animation(.easeInOut(duration: 0.18), value: highlighted)
+        .opacity(anyKeyInteracting ? 1.0 : (coordinator.activeOptions?.dimDisplays == true ? 0.64 : 0.96))
+        .animation(.easeInOut(duration: 0.16), value: anyKeyInteracting)
+    }
+
+    private func hudHeadline(
+        l10n: L10n,
+        left: Bool,
+        right: Bool,
+        holding: Bool,
+        escActive: Bool,
+        escCount: Int
+    ) -> String {
+        if holding {
+            return l10n.holdingUnlockProgressTitle
+        }
+        if escActive {
+            return l10n.emergencyEscapeProgressText(current: escCount, total: 5)
+        }
+        if left && !right {
+            return l10n.holdRightCommandNext
+        }
+        if right && !left {
+            return l10n.holdLeftCommandNext
+        }
+        return l10n.unlockInstruction
     }
 }

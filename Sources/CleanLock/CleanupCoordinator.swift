@@ -5,8 +5,8 @@ import CleanLockCore
 
 /// CleanLock 应用核心协调器
 ///
-/// 统一管理清理状态机、全局事件拦截器、全屏调暗遮罩、多层防锁死应急通道与系统休眠/锁屏守卫，
-/// 确保所有资源严格绑定在清理生命周期内，绝不会出现输入永久锁死或息屏后黑屏残留。
+/// 统一管理清理状态机、全局事件拦截器、全屏调暗遮罩、实时左右 Command 键位视觉反馈、
+/// 多层防锁死应急通道与系统休眠/锁屏守卫。
 @MainActor
 public final class CleanupCoordinator: ObservableObject {
     @Published public var options: CleanupOptions {
@@ -24,9 +24,20 @@ public final class CleanupCoordinator: ObservableObject {
     @Published public private(set) var isCleaning = false
     @Published public private(set) var activeOptions: CleanupOptions?
     @Published public private(set) var isAccessibilityTrusted = false
+
+    /// 实时左/右 Command 物理按键状态（空闲预览和清理态都会实时更新，驱动界面键帽按下动画）
+    @Published public private(set) var isLeftCommandPressed = false
+    @Published public private(set) var isRightCommandPressed = false
     @Published public private(set) var isHoldingUnlockGesture = false
     @Published public private(set) var unlockProgress: Double = 0
     @Published public private(set) var unlockRemainingSeconds: Double = 3.0
+
+    /// 空闲界面交互试用进度（用户点击开始前可以先实操体验 3 秒双 ⌘ 解锁）
+    @Published public private(set) var isPracticeHolding = false
+    @Published public private(set) var practiceProgress: Double = 0
+    @Published public private(set) var practiceRemainingSeconds: Double = 3.0
+    @Published public private(set) var hasCompletedPractice = false
+
     @Published public private(set) var emergencyEscapeTapCount: Int = 0
     @Published public private(set) var autoUnlockRemainingSeconds: TimeInterval?
     @Published public var showPermissionAlert = false
@@ -34,6 +45,7 @@ public final class CleanupCoordinator: ObservableObject {
 
     private var stateMachine = CleanupStateMachine()
     private var unlockTracker = UnlockGestureTracker(requiredDuration: 3.0)
+    private var practiceTracker = UnlockGestureTracker(requiredDuration: 3.0)
     private var emergencyEscapeTracker = EmergencyEscapeTracker(requiredTapCount: 5, timeWindow: 2.5)
     private var cleanupStartedUptime: TimeInterval?
     private var lastPolledEscapePressed = false
@@ -45,7 +57,9 @@ public final class CleanupCoordinator: ObservableObject {
     private let unlockHUD = UnlockHUDController()
 
     private var unlockPollTimer: Timer?
+    private var previewPollTimer: Timer?
     private var permissionPollTimer: Timer?
+    private var localFlagsMonitor: Any?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
     private var appObservers: [NSObjectProtocol] = []
@@ -71,11 +85,16 @@ public final class CleanupCoordinator: ObservableObject {
         configureCallbacks()
         registerSystemLifecycleObservers()
         startPermissionPolling()
+        startIdlePreviewMonitoring()
     }
 
     deinit {
         unlockPollTimer?.invalidate()
+        previewPollTimer?.invalidate()
         permissionPollTimer?.invalidate()
+        if let localFlagsMonitor {
+            NSEvent.removeMonitor(localFlagsMonitor)
+        }
         for observer in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
@@ -137,7 +156,9 @@ public final class CleanupCoordinator: ObservableObject {
             return
         }
 
+        stopIdlePreviewMonitoring()
         unlockTracker.reset()
+        practiceTracker.reset()
         emergencyEscapeTracker.reset()
         lastPolledEscapePressed = false
         cleanupStartedUptime = ProcessInfo.processInfo.systemUptime
@@ -177,6 +198,10 @@ public final class CleanupCoordinator: ObservableObject {
                 NSApp.activate(ignoringOtherApps: true)
             }
         }
+
+        if reason != .appWillTerminate && NSApp.isActive {
+            startIdlePreviewMonitoring()
+        }
     }
 
     private func forceReleaseAllResources() {
@@ -185,6 +210,7 @@ public final class CleanupCoordinator: ObservableObject {
         displayDimmer.deactivate()
         unlockHUD.hide()
         unlockTracker.reset()
+        practiceTracker.reset()
         emergencyEscapeTracker.reset()
         lastPolledEscapePressed = false
         cleanupStartedUptime = nil
@@ -270,17 +296,33 @@ public final class CleanupCoordinator: ObservableObject {
         }
         distributedObservers.append(unlockToken)
 
-        // 4. 应用激活刷新权限；应用退出无条件释放全部锁
+        // 4. 应用激活/失活时按需启停空闲键帽预览（后台 0 CPU 占用）；应用退出无条件释放全部锁
         let activeToken = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.refreshAccessibilityStatus()
+                guard let self else { return }
+                self.refreshAccessibilityStatus()
+                if !self.stateMachine.isCleaning {
+                    self.startIdlePreviewMonitoring()
+                }
             }
         }
         appObservers.append(activeToken)
+
+        let resignToken = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.stateMachine.isCleaning else { return }
+                self.stopIdlePreviewMonitoring()
+            }
+        }
+        appObservers.append(resignToken)
 
         let terminateToken = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
@@ -308,6 +350,76 @@ public final class CleanupCoordinator: ObservableObject {
             forceReleaseAllResources()
         }
         refreshAccessibilityStatus()
+    }
+
+    /// 仅在前台非清理态下监听左右 Command 键，供用户直观看到键帽按下反馈并提前试练 3 秒解锁
+    private func startIdlePreviewMonitoring() {
+        guard !stateMachine.isCleaning else { return }
+        stopIdlePreviewMonitoring()
+
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            Task { @MainActor in
+                self?.pollIdleCommandPreview(localEvent: event)
+            }
+            return event
+        }
+
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.pollIdleCommandPreview(localEvent: nil)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        previewPollTimer = timer
+    }
+
+    private func stopIdlePreviewMonitoring() {
+        previewPollTimer?.invalidate()
+        previewPollTimer = nil
+        if let localFlagsMonitor {
+            NSEvent.removeMonitor(localFlagsMonitor)
+            self.localFlagsMonitor = nil
+        }
+        if !stateMachine.isCleaning {
+            practiceTracker.reset()
+            isLeftCommandPressed = false
+            isRightCommandPressed = false
+            isPracticeHolding = false
+            practiceProgress = 0
+            practiceRemainingSeconds = 3.0
+        }
+    }
+
+    private func pollIdleCommandPreview(localEvent: NSEvent?) {
+        guard !stateMachine.isCleaning, NSApp.isActive else { return }
+
+        var leftDown = CGEventSource.keyState(.hidSystemState, key: InputBlocker.leftCommandKeyCode)
+            || CGEventSource.keyState(.combinedSessionState, key: InputBlocker.leftCommandKeyCode)
+        var rightDown = CGEventSource.keyState(.hidSystemState, key: InputBlocker.rightCommandKeyCode)
+            || CGEventSource.keyState(.combinedSessionState, key: InputBlocker.rightCommandKeyCode)
+
+        if let localEvent {
+            let raw = localEvent.modifierFlags.rawValue
+            let hasCmd = localEvent.modifierFlags.contains(.command)
+            if hasCmd {
+                if (raw & 0x0000_0008) != 0 { leftDown = true }
+                if (raw & 0x0000_0010) != 0 { rightDown = true }
+            }
+        }
+
+        isLeftCommandPressed = leftDown
+        isRightCommandPressed = rightDown
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let completed = practiceTracker.update(leftPressed: leftDown, rightPressed: rightDown, at: now)
+        isPracticeHolding = practiceTracker.isHoldingBoth
+        practiceProgress = practiceTracker.progress
+        practiceRemainingSeconds = practiceTracker.remainingSeconds
+
+        if completed && !hasCompletedPractice {
+            hasCompletedPractice = true
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        }
     }
 
     private func startUnlockPolling() {
@@ -400,6 +512,9 @@ public final class CleanupCoordinator: ObservableObject {
             rightPressed = polled.right
         }
 
+        isLeftCommandPressed = leftPressed
+        isRightCommandPressed = rightPressed
+
         let now = ProcessInfo.processInfo.systemUptime
         let shouldUnlock = unlockTracker.update(
             leftPressed: leftPressed,
@@ -412,6 +527,7 @@ public final class CleanupCoordinator: ObservableObject {
         unlockRemainingSeconds = unlockTracker.remainingSeconds
 
         if shouldUnlock {
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
             stopCleanup(reason: .unlockGesture)
         }
     }
@@ -419,9 +535,14 @@ public final class CleanupCoordinator: ObservableObject {
     private func syncPublishedState() {
         isCleaning = stateMachine.isCleaning
         activeOptions = stateMachine.activeOptions
+        isLeftCommandPressed = unlockTracker.isLeftCommandPressed
+        isRightCommandPressed = unlockTracker.isRightCommandPressed
         isHoldingUnlockGesture = unlockTracker.isHoldingBoth
         unlockProgress = unlockTracker.progress
         unlockRemainingSeconds = unlockTracker.remainingSeconds
+        isPracticeHolding = practiceTracker.isHoldingBoth
+        practiceProgress = practiceTracker.progress
+        practiceRemainingSeconds = practiceTracker.remainingSeconds
         emergencyEscapeTapCount = emergencyEscapeTracker.currentTapCount
         if !stateMachine.isCleaning {
             autoUnlockRemainingSeconds = nil

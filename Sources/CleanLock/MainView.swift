@@ -4,6 +4,7 @@ import CleanLockCore
 /// CleanLock 主界面
 struct MainView: View {
     @ObservedObject var coordinator: CleanupCoordinator
+    @State private var isHoveringStartButton = false
 
     var body: some View {
         let l10n = coordinator.l10n
@@ -13,7 +14,7 @@ struct MainView: View {
 
             Divider()
 
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 13) {
                 if coordinator.options.requiresAccessibilityPermission && !coordinator.isAccessibilityTrusted {
                     permissionBanner(l10n: l10n)
                 }
@@ -23,44 +24,38 @@ struct MainView: View {
                 }
 
                 Text(l10n.settingsSectionTitle)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(.primary)
                     .padding(.leading, 4)
-                    .padding(.top, 2)
 
                 settingsCard(l10n: l10n)
 
-                VStack(spacing: 4) {
-                    if !coordinator.options.hasAnyOptionEnabled {
-                        Text(l10n.noOptionSelectedHint)
-                            .foregroundStyle(.orange)
-                    } else if coordinator.isCleaning {
-                        Text(l10n.cleaningActiveSubtitle)
-                            .foregroundStyle(Color.accentColor)
-                    } else {
-                        Text(l10n.unlockInstruction)
-                            .foregroundStyle(.secondary)
-                    }
+                // 直观交互式左右 Command 键帽演示与实时按下反馈卡片
+                UnlockGestureGuideCard(coordinator: coordinator)
 
-                    Text(l10n.emergencyEscapeHint)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+                if !coordinator.options.hasAnyOptionEnabled {
+                    Text(l10n.noOptionSelectedHint)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .center)
                 }
-                .font(.system(size: 12))
-                .frame(maxWidth: .infinity, alignment: .center)
-                .multilineTextAlignment(.center)
-                .padding(.top, 2)
 
                 actionButton(l10n: l10n)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.top, 4)
+                    .padding(.top, 2)
+
+                Text(l10n.emergencyEscapeHint)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
             .padding(.horizontal, 22)
-            .padding(.vertical, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 18)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Color(nsColor: .windowBackgroundColor))
         }
-        .frame(width: 440)
+        .frame(width: 446)
         .fixedSize(horizontal: true, vertical: true)
         .alert(l10n.permissionDeniedAlertTitle, isPresented: $coordinator.showPermissionAlert) {
             Button(l10n.openSettingsButton) {
@@ -75,25 +70,34 @@ struct MainView: View {
     private func settingsCard(l10n: L10n) -> some View {
         VStack(spacing: 0) {
             settingRow(
+                icon: "keyboard.fill",
+                iconColor: Color(red: 0.0, green: 0.50, blue: 1.0),
                 title: l10n.lockKeyboardTitle,
                 isOn: $coordinator.options.lockKeyboard
             )
             Divider()
-                .padding(.horizontal, 14)
+                .padding(.leading, 48)
+                .padding(.trailing, 14)
 
             settingRow(
+                icon: "cursorarrow.click.2",
+                iconColor: Color(red: 0.44, green: 0.36, blue: 0.96),
                 title: l10n.lockMouseTitle,
                 isOn: $coordinator.options.lockMouse
             )
             Divider()
-                .padding(.horizontal, 14)
+                .padding(.leading, 48)
+                .padding(.trailing, 14)
 
             settingRow(
+                icon: "moon.fill",
+                iconColor: Color(red: 0.24, green: 0.30, blue: 0.56),
                 title: l10n.dimDisplaysTitle,
                 isOn: $coordinator.options.dimDisplays
             )
             Divider()
-                .padding(.horizontal, 14)
+                .padding(.leading, 48)
+                .padding(.trailing, 14)
 
             autoUnlockRow(l10n: l10n)
         }
@@ -102,17 +106,18 @@ struct MainView: View {
                 .fill(Color(nsColor: .controlBackgroundColor))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(Color.primary.opacity(0.06), lineWidth: 1)
+                        .stroke(Color.primary.opacity(0.07), lineWidth: 1)
                 )
         )
         .disabled(coordinator.isCleaning)
         .opacity(coordinator.isCleaning ? 0.6 : 1.0)
     }
 
-    private func settingRow(title: String, isOn: Binding<Bool>) -> some View {
-        HStack {
+    private func settingRow(icon: String, iconColor: Color, title: String, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 11) {
+            iconBadge(symbol: icon, color: iconColor)
             Text(title)
-                .font(.system(size: 14))
+                .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(.primary)
             Spacer()
             Toggle("", isOn: isOn)
@@ -120,20 +125,16 @@ struct MainView: View {
                 .toggleStyle(.switch)
                 .controlSize(.regular)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 9.5)
     }
 
     private func autoUnlockRow(l10n: L10n) -> some View {
-        HStack {
-            HStack(spacing: 6) {
-                Text(l10n.autoUnlockTitle)
-                    .font(.system(size: 14))
-                    .foregroundStyle(.primary)
-                Image(systemName: "shield.lefthalf.filled")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
+        HStack(spacing: 11) {
+            iconBadge(symbol: "timer", color: Color(red: 0.08, green: 0.68, blue: 0.60))
+            Text(l10n.autoUnlockTitle)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(.primary)
             Spacer()
             Picker("", selection: $coordinator.options.autoUnlockMinutes) {
                 ForEach(CleanupOptions.supportedAutoUnlockMinutes, id: \.self) { minutes in
@@ -144,12 +145,25 @@ struct MainView: View {
             .pickerStyle(.menu)
             .fixedSize()
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8.5)
+    }
+
+    private func iconBadge(symbol: String, color: Color) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(color.gradient)
+                .frame(width: 24, height: 24)
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+        }
     }
 
     private func actionButton(l10n: L10n) -> some View {
-        Button {
+        let enabled = coordinator.isCleaning || coordinator.options.hasAnyOptionEnabled
+
+        return Button {
             if coordinator.isCleaning {
                 coordinator.stopCleanup(reason: .manualButton)
             } else {
@@ -157,44 +171,64 @@ struct MainView: View {
             }
         } label: {
             HStack(spacing: 8) {
-                if coordinator.isCleaning {
-                    Image(systemName: "lock.open.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                }
+                Image(systemName: coordinator.isCleaning ? "lock.open.fill" : "sparkles")
+                    .font(.system(size: 13.5, weight: .semibold))
                 Text(coordinator.isCleaning ? l10n.stopCleanupButton : l10n.startCleanupButton)
                     .font(.system(size: 14.5, weight: .semibold))
             }
             .foregroundStyle(.white)
+            .frame(minWidth: 172)
             .padding(.horizontal, 26)
             .padding(.vertical, 11)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(
                         coordinator.isCleaning
-                            ? Color.orange
-                            : (coordinator.options.hasAnyOptionEnabled
-                                ? Color(red: 0.0, green: 0.52, blue: 1.0)
-                                : Color.gray.opacity(0.45))
+                            ? AnyShapeStyle(Color.orange.gradient)
+                            : (enabled
+                                ? AnyShapeStyle(
+                                    LinearGradient(
+                                        colors: [
+                                            Color(red: 0.04, green: 0.56, blue: 1.0),
+                                            Color(red: 0.0, green: 0.45, blue: 0.96)
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                                : AnyShapeStyle(Color.gray.opacity(0.45)))
                     )
                     .shadow(
-                        color: coordinator.options.hasAnyOptionEnabled
-                            ? (coordinator.isCleaning ? Color.orange.opacity(0.28) : Color(red: 0.0, green: 0.52, blue: 1.0).opacity(0.30))
+                        color: enabled
+                            ? (coordinator.isCleaning
+                                ? Color.orange.opacity(0.32)
+                                : Color(red: 0.0, green: 0.50, blue: 1.0).opacity(isHoveringStartButton ? 0.42 : 0.28))
                             : .clear,
-                        radius: 8,
+                        radius: isHoveringStartButton ? 11 : 8,
                         x: 0,
                         y: 3
                     )
             )
+            .scaleEffect(isHoveringStartButton && enabled ? 1.02 : 1.0)
+            .animation(.easeOut(duration: 0.14), value: isHoveringStartButton)
         }
         .buttonStyle(.plain)
-        .disabled(!coordinator.isCleaning && !coordinator.options.hasAnyOptionEnabled)
+        .onHover { hovering in
+            isHoveringStartButton = hovering
+        }
+        .disabled(!enabled)
     }
 
     private func permissionBanner(l10n: L10n) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: "hand.raised.fill")
-                .font(.system(size: 15))
-                .foregroundStyle(.orange)
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.orange.opacity(0.16))
+                    .frame(width: 30, height: 30)
+                Image(systemName: "hand.raised.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.orange)
+            }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(l10n.permissionBannerTitle)
@@ -213,13 +247,14 @@ struct MainView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.orange.opacity(0.10))
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color.orange.opacity(0.09))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color.orange.opacity(0.28), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .stroke(Color.orange.opacity(0.26), lineWidth: 1)
                 )
         )
     }
