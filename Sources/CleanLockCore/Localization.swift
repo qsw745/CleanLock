@@ -1,0 +1,222 @@
+import Foundation
+
+/// 应用支持的语言选项
+public enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
+    case system
+    case english = "en"
+    case simplifiedChinese = "zh-Hans"
+
+    public var id: String { rawValue }
+
+    /// 根据系统首选语言列表解析最终生效语言
+    public func resolved(preferredLanguages: [String] = Locale.preferredLanguages) -> ResolvedLanguage {
+        switch self {
+        case .english:
+            return .english
+        case .simplifiedChinese:
+            return .simplifiedChinese
+        case .system:
+            if let first = preferredLanguages.first?.lowercased(), first.hasPrefix("zh") {
+                return .simplifiedChinese
+            }
+            return .english
+        }
+    }
+
+    public var pickerTitle: String {
+        switch self {
+        case .system:
+            return "Auto / 自动"
+        case .english:
+            return "English"
+        case .simplifiedChinese:
+            return "简体中文"
+        }
+    }
+}
+
+/// 实际渲染语言
+public enum ResolvedLanguage: String, Equatable, Sendable {
+    case english = "en"
+    case simplifiedChinese = "zh-Hans"
+}
+
+/// 中英文文案集中管理，支持界面内即时切换而无需重启应用
+public struct L10n: Sendable {
+    public let language: ResolvedLanguage
+
+    public init(language: ResolvedLanguage) {
+        self.language = language
+    }
+
+    private func pick(en: String, zh: String) -> String {
+        language == .simplifiedChinese ? zh : en
+    }
+
+    public var appName: String {
+        "CleanLock"
+    }
+
+    public var settingsSectionTitle: String {
+        pick(en: "Cleanup Settings", zh: "清理设置")
+    }
+
+    public var lockKeyboardTitle: String {
+        pick(en: "Lock Keyboard", zh: "锁定键盘")
+    }
+
+    public var lockMouseTitle: String {
+        pick(en: "Lock Mouse", zh: "锁定鼠标")
+    }
+
+    public var dimDisplaysTitle: String {
+        pick(en: "Dim Displays", zh: "调暗屏幕")
+    }
+
+    public var unlockInstruction: String {
+        pick(
+            en: "Hold down left and right Command keys for 3 seconds to unlock.",
+            zh: "同时按住左右 Command 键 3 秒即可解锁。"
+        )
+    }
+
+    public var startCleanupButton: String {
+        pick(en: "Start Cleanup", zh: "开始清理")
+    }
+
+    public var stopCleanupButton: String {
+        pick(en: "Unlock Now", zh: "立即解锁")
+    }
+
+    public var cleaningActiveTitle: String {
+        pick(en: "Cleanup Mode Active", zh: "正在清理模式中")
+    }
+
+    public var cleaningActiveSubtitle: String {
+        pick(
+            en: "Safe to wipe your keyboard, trackpad, and screen.",
+            zh: "现在可以放心擦拭键盘、触控板和屏幕了。"
+        )
+    }
+
+    public var holdingUnlockProgressTitle: String {
+        pick(en: "Keep holding ⌘ + ⌘ to unlock…", zh: "继续按住左右 ⌘ 键以解锁…")
+    }
+
+    public func remainingSecondsText(_ seconds: Double) -> String {
+        let formatted = String(format: "%.1f", max(0.0, seconds))
+        return pick(en: "\(formatted)s left", zh: "还需 \(formatted) 秒")
+    }
+
+    public var noOptionSelectedHint: String {
+        pick(
+            en: "Enable at least one option above to start cleanup.",
+            zh: "请至少开启上方任意一项后再开始清理。"
+        )
+    }
+
+    public var permissionBannerTitle: String {
+        pick(
+            en: "Accessibility permission required",
+            zh: "需要「辅助功能」权限"
+        )
+    }
+
+    public var permissionBannerBody: String {
+        pick(
+            en: "Grant CleanLock access in System Settings to block keyboard and mouse input.",
+            zh: "请在系统设置中允许 CleanLock，才能拦截键盘和鼠标输入。"
+        )
+    }
+
+    public var openSettingsButton: String {
+        pick(en: "Open Settings", zh: "前往设置")
+    }
+
+    public var permissionDeniedAlertTitle: String {
+        pick(en: "Cannot Lock Input Yet", zh: "暂无法锁定输入")
+    }
+
+    public var permissionDeniedAlertMessage: String {
+        pick(
+            en: "CleanLock needs Accessibility permission in System Settings → Privacy & Security → Accessibility. After enabling it, click Start Cleanup again.",
+            zh: "CleanLock 需要在「系统设置 → 隐私与安全性 → 辅助功能」中获得授权。开启后再次点击「开始清理」即可生效。"
+        )
+    }
+
+    public var autoStoppedOnSleepNotice: String {
+        pick(
+            en: "Cleanup ended automatically when your Mac went to sleep or locked.",
+            zh: "检测到 Mac 息屏或锁屏，已自动安全退出清理模式。"
+        )
+    }
+
+    public var menuOpenWindow: String {
+        pick(en: "Show CleanLock", zh: "显示主窗口")
+    }
+
+    public var menuStartCleanup: String {
+        pick(en: "Start Cleanup", zh: "开始清理")
+    }
+
+    public var menuStopCleanup: String {
+        pick(en: "Stop Cleanup", zh: "结束清理")
+    }
+
+    public var menuLanguage: String {
+        pick(en: "Language / 语言", zh: "语言 / Language")
+    }
+
+    public var menuQuit: String {
+        pick(en: "Quit CleanLock", zh: "退出 CleanLock")
+    }
+
+    public var dimOnlyEscHint: String {
+        pick(
+            en: "Hold left & right ⌘ for 3s, or click Unlock.",
+            zh: "按住左右 ⌘ 键 3 秒，或点击解锁按钮即可退出。"
+        )
+    }
+
+    /// 顶部气泡轮播文案（还原参考软件轻松有趣的风格）
+    public var mascotTips: [String] {
+        switch language {
+        case .english:
+            return [
+                "Lost anything lately? You might find it under those keys!",
+                "Ready to wipe? Lock your keys and clean without a single typo!",
+                "Dim the screen to spot every fingerprint and speck of dust.",
+                "Hold both Command keys for 3 seconds whenever you're done!"
+            ]
+        case .simplifiedChinese:
+            return [
+                "最近丢过什么东西吗？说不定就藏在键帽底下！",
+                "准备擦拭电脑啦？锁定键鼠，放心擦拭不怕误触！",
+                "开启调暗屏幕，指纹和灰尘瞬间一目了然。",
+                "擦完随时同时按住左右 Command 键 3 秒就能解锁！"
+            ]
+        }
+    }
+}
+
+/// 语言偏好持久化
+public final class LanguagePreferenceStore {
+    private let key = "cleanlock.app.language"
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public func load() -> AppLanguage {
+        guard let raw = defaults.string(forKey: key),
+              let value = AppLanguage(rawValue: raw) else {
+            return .system
+        }
+        return value
+    }
+
+    public func save(_ language: AppLanguage) {
+        defaults.set(language.rawValue, forKey: key)
+    }
+}
