@@ -5,8 +5,8 @@ import CleanLockCore
 
 /// CleanLock 应用核心协调器
 ///
-/// 统一管理清理状态机、全局事件拦截器、全屏调暗遮罩、解锁手势轮询与系统休眠/锁屏监听，
-/// 确保所有资源严格绑定在清理生命周期内，离开清理态或系统息屏后 100% 彻底释放。
+/// 统一管理清理状态机、全局事件拦截器、全屏调暗遮罩、多层防锁死应急通道与系统休眠/锁屏守卫，
+/// 确保所有资源严格绑定在清理生命周期内，绝不会出现输入永久锁死或息屏后黑屏残留。
 @MainActor
 public final class CleanupCoordinator: ObservableObject {
     @Published public var options: CleanupOptions {
@@ -27,11 +27,16 @@ public final class CleanupCoordinator: ObservableObject {
     @Published public private(set) var isHoldingUnlockGesture = false
     @Published public private(set) var unlockProgress: Double = 0
     @Published public private(set) var unlockRemainingSeconds: Double = 3.0
+    @Published public private(set) var emergencyEscapeTapCount: Int = 0
+    @Published public private(set) var autoUnlockRemainingSeconds: TimeInterval?
     @Published public var showPermissionAlert = false
     @Published public var statusNotice: String?
 
     private var stateMachine = CleanupStateMachine()
     private var unlockTracker = UnlockGestureTracker(requiredDuration: 3.0)
+    private var emergencyEscapeTracker = EmergencyEscapeTracker(requiredTapCount: 5, timeWindow: 2.5)
+    private var cleanupStartedUptime: TimeInterval?
+    private var lastPolledEscapePressed = false
 
     private let optionsStore: CleanupOptionsStore
     private let languageStore: LanguagePreferenceStore
@@ -133,6 +138,10 @@ public final class CleanupCoordinator: ObservableObject {
         }
 
         unlockTracker.reset()
+        emergencyEscapeTracker.reset()
+        lastPolledEscapePressed = false
+        cleanupStartedUptime = ProcessInfo.processInfo.systemUptime
+        inputBlocker.recordMainThreadHeartbeat()
         syncPublishedState()
 
         if selectedOptions.dimDisplays {
@@ -143,25 +152,43 @@ public final class CleanupCoordinator: ObservableObject {
         startUnlockPolling()
     }
 
-    /// 立即结束清理模式，释放所有事件拦截器、调暗遮罩、HUD 与计时器
+    /// 立即结束清理模式，无条件释放所有事件拦截器、调暗遮罩、HUD 与计时器
     public func stopCleanup(reason: CleanupStopReason) {
         let wasCleaning = stateMachine.stop(reason: reason)
 
-        // 无论状态机原状态如何，防御性释放全部底层资源，彻底杜绝残留
+        // 无论状态机原状态如何，无条件释放全部底层资源，彻底杜绝残留锁死
+        forceReleaseAllResources()
+
+        if wasCleaning {
+            switch reason {
+            case .systemSleepOrLock:
+                statusNotice = l10n.autoStoppedOnSleepNotice
+            case .safetyTimeout:
+                statusNotice = l10n.autoStoppedOnTimeoutNotice
+            case .emergencyEscape:
+                statusNotice = l10n.autoStoppedOnEmergencyEscapeNotice
+            case .watchdogFailOpen:
+                statusNotice = l10n.autoStoppedOnFailOpenNotice
+            case .unlockGesture, .manualButton, .windowClosed, .permissionOrTapFailure, .appWillTerminate:
+                break
+            }
+
+            if reason != .appWillTerminate && reason != .systemSleepOrLock && reason != .windowClosed {
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+    }
+
+    private func forceReleaseAllResources() {
         stopUnlockPolling()
         inputBlocker.stop()
         displayDimmer.deactivate()
         unlockHUD.hide()
         unlockTracker.reset()
+        emergencyEscapeTracker.reset()
+        lastPolledEscapePressed = false
+        cleanupStartedUptime = nil
         syncPublishedState()
-
-        if wasCleaning && reason == .systemSleepOrLock {
-            statusNotice = l10n.autoStoppedOnSleepNotice
-        }
-
-        if wasCleaning && reason != .appWillTerminate && reason != .systemSleepOrLock {
-            NSApp.activate(ignoringOtherApps: true)
-        }
     }
 
     private func configureCallbacks() {
@@ -170,16 +197,29 @@ public final class CleanupCoordinator: ObservableObject {
                 self?.evaluateUnlockGesture(overrideState: (leftDown, rightDown))
             }
         }
+
+        inputBlocker.onKeyDownForEmergencyEscape = { [weak self] isEscapeKey in
+            Task { @MainActor in
+                self?.handleEmergencyKeyDown(isEscapeKey: isEscapeKey)
+            }
+        }
+
+        inputBlocker.onFailOpenTriggered = { [weak self] in
+            Task { @MainActor in
+                self?.stopCleanup(reason: .watchdogFailOpen)
+            }
+        }
     }
 
     private func registerSystemLifecycleObservers() {
         let wsCenter = NSWorkspace.shared.notificationCenter
 
-        // 1. 系统即将休眠、屏幕即将息屏、切换用户会话 -> 若正在清理则立刻安全退出
+        // 1. 休眠、息屏、切换会话、关机 -> 若正在清理立刻安全退出，绝不滞留拦截器或遮罩
         let sleepNames: [NSNotification.Name] = [
             NSWorkspace.willSleepNotification,
             NSWorkspace.screensDidSleepNotification,
-            NSWorkspace.sessionDidResignActiveNotification
+            NSWorkspace.sessionDidResignActiveNotification,
+            NSWorkspace.willPowerOffNotification
         ]
         for name in sleepNames {
             let token = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -190,7 +230,7 @@ public final class CleanupCoordinator: ObservableObject {
             workspaceObservers.append(token)
         }
 
-        // 2. 系统唤醒 / 屏幕点亮 -> 绝不自动重启清理，反而执行防御性清理确保无残留遮罩或 Tap
+        // 2. 唤醒 / 屏幕点亮 -> 绝不自动重启清理，并执行防御性释放确保零残留
         let wakeNames: [NSNotification.Name] = [
             NSWorkspace.didWakeNotification,
             NSWorkspace.screensDidWakeNotification
@@ -204,19 +244,33 @@ public final class CleanupCoordinator: ObservableObject {
             workspaceObservers.append(token)
         }
 
-        // 3. 锁屏通知（com.apple.screenIsLocked）
-        let lockToken = DistributedNotificationCenter.default().addObserver(
-            forName: NSNotification.Name("com.apple.screenIsLocked"),
+        // 3. 锁屏、屏保启动 -> 立即退出清理；解锁屏幕 -> 防御性检查零残留
+        let lockNames = ["com.apple.screenIsLocked", "com.apple.screensaver.didstart"]
+        for rawName in lockNames {
+            let token = DistributedNotificationCenter.default().addObserver(
+                forName: NSNotification.Name(rawName),
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.handleSystemSleepOrLock()
+                }
+            }
+            distributedObservers.append(token)
+        }
+
+        let unlockToken = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.screenIsUnlocked"),
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.handleSystemSleepOrLock()
+                self?.handleSystemWake()
             }
         }
-        distributedObservers.append(lockToken)
+        distributedObservers.append(unlockToken)
 
-        // 4. 应用激活时刷新权限状态；应用退出时彻底释放资源
+        // 4. 应用激活刷新权限；应用退出无条件释放全部锁
         let activeToken = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
@@ -244,19 +298,14 @@ public final class CleanupCoordinator: ObservableObject {
         if stateMachine.isCleaning {
             stopCleanup(reason: .systemSleepOrLock)
         } else {
-            // 即使原本处于空闲态，也保证底层零残留
-            inputBlocker.stop()
-            displayDimmer.deactivate()
-            unlockHUD.hide()
+            forceReleaseAllResources()
         }
     }
 
     private func handleSystemWake() {
         stateMachine.handleSystemWakeOrReopen()
         if !stateMachine.isCleaning {
-            inputBlocker.stop()
-            displayDimmer.deactivate()
-            unlockHUD.hide()
+            forceReleaseAllResources()
         }
         refreshAccessibilityStatus()
     }
@@ -265,7 +314,7 @@ public final class CleanupCoordinator: ObservableObject {
         stopUnlockPolling()
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.evaluateUnlockGesture(overrideState: nil)
+                self?.pollActiveCleanupState()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -287,6 +336,54 @@ public final class CleanupCoordinator: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         permissionPollTimer = timer
+    }
+
+    private func pollActiveCleanupState() {
+        guard stateMachine.isCleaning else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+
+        // 1. 向后台看门狗上报主线程心跳
+        inputBlocker.recordMainThreadHeartbeat(at: now)
+
+        // 2. 检查安全自动解锁超时（Dead-Man's Switch）
+        if let startedAt = cleanupStartedUptime,
+           let maxDuration = stateMachine.activeOptions?.autoUnlockSeconds {
+            let remaining = maxDuration - (now - startedAt)
+            autoUnlockRemainingSeconds = max(0, remaining)
+            if remaining <= 0 {
+                stopCleanup(reason: .safetyTimeout)
+                return
+            }
+        } else {
+            autoUnlockRemainingSeconds = nil
+        }
+
+        // 3. 若未开启 CGEventTap（如仅开启调暗屏幕），通过底层 HID 上升沿同样支持 5× Esc 应急解锁
+        if stateMachine.activeOptions?.requiresAccessibilityPermission == false {
+            let escPressed = InputBlocker.isEscapeKeyPhysicallyPressed()
+            if escPressed && !lastPolledEscapePressed {
+                handleEmergencyKeyDown(isEscapeKey: true)
+            }
+            lastPolledEscapePressed = escPressed
+        }
+
+        // 4. 清理过期的 Esc 连击计数
+        emergencyEscapeTracker.pruneExpired(at: now)
+        emergencyEscapeTapCount = emergencyEscapeTracker.currentTapCount
+
+        // 5. 评估左右 Command 3 秒解锁手势
+        evaluateUnlockGesture(overrideState: nil)
+    }
+
+    private func handleEmergencyKeyDown(isEscapeKey: Bool) {
+        guard stateMachine.isCleaning else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let triggered = emergencyEscapeTracker.recordKeyDown(isEscapeKey: isEscapeKey, at: now)
+        emergencyEscapeTapCount = emergencyEscapeTracker.currentTapCount
+
+        if triggered {
+            stopCleanup(reason: .emergencyEscape)
+        }
     }
 
     private func evaluateUnlockGesture(overrideState: (Bool, Bool)?) {
@@ -325,5 +422,11 @@ public final class CleanupCoordinator: ObservableObject {
         isHoldingUnlockGesture = unlockTracker.isHoldingBoth
         unlockProgress = unlockTracker.progress
         unlockRemainingSeconds = unlockTracker.remainingSeconds
+        emergencyEscapeTapCount = emergencyEscapeTracker.currentTapCount
+        if !stateMachine.isCleaning {
+            autoUnlockRemainingSeconds = nil
+        } else if let maxDuration = stateMachine.activeOptions?.autoUnlockSeconds {
+            autoUnlockRemainingSeconds = maxDuration
+        }
     }
 }

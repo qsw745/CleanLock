@@ -10,11 +10,7 @@ struct CleanLockApp: App {
 
     var body: some Scene {
         Window("CleanLock", id: "main") {
-            MainView(coordinator: coordinator)
-                .onAppear {
-                    appDelegate.coordinator = coordinator
-                    configureMainWindow()
-                }
+            MainWindowHostView(coordinator: coordinator, appDelegate: appDelegate)
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
@@ -28,6 +24,24 @@ struct CleanLockApp: App {
             Image(systemName: coordinator.isCleaning ? "lock.shield.fill" : "sparkles")
         }
     }
+}
+
+/// 挂载主视图并绑定安全窗口代理（关闭窗口时若正在清理则立刻解锁）
+private struct MainWindowHostView: View {
+    @ObservedObject var coordinator: CleanupCoordinator
+    let appDelegate: AppDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        MainView(coordinator: coordinator)
+            .onAppear {
+                appDelegate.coordinator = coordinator
+                appDelegate.reopenMainWindow = {
+                    openWindow(id: "main")
+                }
+                configureMainWindow()
+            }
+    }
 
     private func configureMainWindow() {
         DispatchQueue.main.async {
@@ -35,6 +49,7 @@ struct CleanLockApp: App {
                 window.titlebarAppearsTransparent = true
                 window.isMovableByWindowBackground = true
                 window.standardWindowButton(.zoomButton)?.isEnabled = false
+                window.delegate = appDelegate
                 window.center()
             }
         }
@@ -93,8 +108,9 @@ private struct MenuBarContentView: View {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     weak var coordinator: CleanupCoordinator?
+    var reopenMainWindow: (() -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -104,12 +120,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
             // 点击 Dock 图标重新唤出主窗口，绝不自动进入清理模式
-            for window in sender.windows where window.canBecomeMain {
-                window.makeKeyAndOrderFront(nil)
+            if let reopenMainWindow {
+                reopenMainWindow()
+            } else {
+                for window in sender.windows where window.canBecomeMain {
+                    window.makeKeyAndOrderFront(nil)
+                }
             }
         }
         sender.activate(ignoringOtherApps: true)
         return true
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        // 安全兜底：清理过程中关闭主窗口时立刻退出清理，避免隐藏的锁死状态
+        if coordinator?.isCleaning == true {
+            coordinator?.stopCleanup(reason: .windowClosed)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

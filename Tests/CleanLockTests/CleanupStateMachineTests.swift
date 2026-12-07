@@ -50,4 +50,27 @@ final class CleanupStateMachineTests: XCTestCase {
         sm.handleSystemWakeOrReopen()
         XCTAssertFalse(sm.isCleaning)
     }
+
+    func testEmergencyEscapeTimeoutWatchdogAndWindowCloseAllReleaseCleanly() {
+        let reasons: [CleanupStopReason] = [
+            .emergencyEscape,
+            .safetyTimeout,
+            .watchdogFailOpen,
+            .windowClosed
+        ]
+        let options = CleanupOptions(lockKeyboard: true, lockMouse: true, dimDisplays: true, autoUnlockMinutes: 10)
+        XCTAssertEqual(options.autoUnlockSeconds, 600)
+
+        for reason in reasons {
+            var sm = CleanupStateMachine()
+            XCTAssertTrue(sm.start(with: options))
+            XCTAssertTrue(sm.stop(reason: reason))
+            XCTAssertFalse(sm.isCleaning)
+            XCTAssertEqual(sm.lastStopReason, reason)
+            XCTAssertNil(sm.activeOptions)
+        }
+
+        let noTimeout = CleanupOptions(lockKeyboard: true, lockMouse: false, dimDisplays: false, autoUnlockMinutes: 0)
+        XCTAssertNil(noTimeout.autoUnlockSeconds)
+    }
 }

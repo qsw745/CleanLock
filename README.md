@@ -23,15 +23,18 @@
 - **Bilingual (English & 简体中文)**: Follows macOS system language automatically, with instant in-app switching (`Auto / English / 简体中文`).
 - **Native & Lightweight**: Built with pure Swift & SwiftUI for macOS 13+, with a convenient Menu Bar icon and zero Electron overhead.
 
-## Why CleanLock?
+## Why CleanLock? (Zero-Lockout Safety Design)
 
-Many macOS cleaning utilities suffer from a frustrating bug when **Dim Displays** is enabled: after stopping cleanup (without quitting the app) and letting the Mac sleep or turn off its screen, waking up can leave the screen stuck dim or input locked—and holding both `⌘` keys fails to unlock.
+Many macOS cleaning utilities suffer from a dangerous bug when **Dim Displays** is enabled: after stopping cleanup (without quitting the app) and letting the Mac sleep or turn off its screen, waking up can leave the entire keyboard & mouse permanently locked—forcing a hard shutdown.
 
-CleanLock is architected from the ground up to prevent this:
+CleanLock is engineered with **6 independent anti-lockout fail-safes** so you will **never** be forced to reboot your Mac:
 
 1. **Pure Window-Based Dimming**: Never touches private brightness or hardware Gamma LUT APIs. When cleanup ends or the app exits, every dim overlay window is immediately destroyed.
-2. **Strict Lifecycle & Sleep Guard**: Subscribes to `willSleep`, `screensDidSleep`, `sessionDidResignActive`, and `com.apple.screenIsLocked`. If your Mac sleeps or locks during cleanup, CleanLock immediately aborts cleanup and releases all event taps and overlays—and never auto-starts on wake.
-3. **Dual-Source `⌘ + ⌘` Detection**: Combines device-dependent `CGEventTap` modifier masks (`NX_DEVICELCMDKEYMASK` / `NX_DEVICERCMDKEYMASK`) with direct `.hidSystemState` hardware polling so holding Left + Right Command always unlocks reliably.
+2. **Strict Sleep / Lock / Screensaver Abort**: Subscribes to `willSleep`, `screensDidSleep`, `sessionDidResignActive`, `willPowerOff`, `com.apple.screenIsLocked`, and `com.apple.screensaver.didstart`. Tapping Touch ID / Lock Screen or closing the lid immediately releases all locks—and waking up never auto-starts cleanup.
+3. **Dual-Source `⌘ + ⌘` Detection**: Combines device-dependent `CGEventTap` modifier masks (`0x08` / `0x10`), physical keycode fallback, and direct `.hidSystemState` / `.combinedSessionState` polling so holding Left + Right Command for 3s unlocks reliably.
+4. **Backup Emergency Escape (`5× Esc`)**: Rapidly tapping `Esc` 5 times within 2.5s immediately unlocks (any other key in between resets the counter so wiping cloth cannot trigger it). Lifesaver on compact/external keyboards without a Right Command key!
+5. **Configurable Safety Auto-Unlock Timer (Dead-Man's Switch)**: Defaults to 10 minutes (`3 / 5 / 10 / 15 / 30 min` or `Off`). Even if every key stopped working, CleanLock automatically unlocks when the timer expires.
+6. **Independent Background Watchdog & Tap-Timeout Fail-Open**: A dedicated background queue checks main-thread heartbeats every second—if the UI thread ever stalls for >3.5s, or if `CGEventTap` hits repeated system timeouts, CleanLock automatically **fails open** and destroys the event tap immediately. Closing the main window during cleanup also unlocks immediately.
 
 ## Requirements
 

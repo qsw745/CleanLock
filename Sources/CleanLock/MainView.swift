@@ -30,7 +30,7 @@ struct MainView: View {
 
                 settingsCard(l10n: l10n)
 
-                Group {
+                VStack(spacing: 4) {
                     if !coordinator.options.hasAnyOptionEnabled {
                         Text(l10n.noOptionSelectedHint)
                             .foregroundStyle(.orange)
@@ -41,6 +41,10 @@ struct MainView: View {
                         Text(l10n.unlockInstruction)
                             .foregroundStyle(.secondary)
                     }
+
+                    Text(l10n.emergencyEscapeHint)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
                 }
                 .font(.system(size: 12))
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -49,7 +53,7 @@ struct MainView: View {
 
                 actionButton(l10n: l10n)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.top, 6)
+                    .padding(.top, 4)
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 20)
@@ -88,6 +92,10 @@ struct MainView: View {
                 title: l10n.dimDisplaysTitle,
                 isOn: $coordinator.options.dimDisplays
             )
+            Divider()
+                .padding(.horizontal, 14)
+
+            autoUnlockRow(l10n: l10n)
         }
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -114,6 +122,30 @@ struct MainView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
+    }
+
+    private func autoUnlockRow(l10n: L10n) -> some View {
+        HStack {
+            HStack(spacing: 6) {
+                Text(l10n.autoUnlockTitle)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.primary)
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Picker("", selection: $coordinator.options.autoUnlockMinutes) {
+                ForEach(CleanupOptions.supportedAutoUnlockMinutes, id: \.self) { minutes in
+                    Text(l10n.autoUnlockOptionLabel(minutes)).tag(minutes)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
     }
 
     private func actionButton(l10n: L10n) -> some View {

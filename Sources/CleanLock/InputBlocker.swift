@@ -2,35 +2,51 @@ import Foundation
 import CoreGraphics
 import AppKit
 
-/// 全局键鼠事件拦截器（基于 macOS CGEventTap）
+/// 全局键鼠事件拦截器（基于 macOS CGEventTap，内置多层防锁死保险丝）
 ///
-/// 设计要点：
-/// 1. 使用线程安全锁维护运行态与左右 Command 修饰键状态；
-/// 2. 停止时先置 `isActive = false`，再停用并销毁 MachPort 与 RunLoopSource，避免回调竞态重启；
-/// 3. 同时读取设备级左右 Command 掩码（0x08 / 0x10）与底层 HID 按键状态（55 / 54），
-///    杜绝外接键盘、改键或系统状态切换导致的双 Command 解锁失效问题。
+/// 防锁死安全机制：
+/// 1. 独立后台看门狗（Watchdog）：在独立并发队列每秒检查主线程心跳，若主线程卡顿超过 3.5 秒，
+///    直接从后台线程安全停用并销毁 CGEventTap，确保键盘鼠标绝不会因界面卡死而永久失灵；
+/// 2. Tap 超时熔断器（Circuit Breaker）：若 3 秒内发生 ≥ 5 次 `tapDisabledByTimeout`，
+///    立即触发 Fail-Open 放行并退出清理，绝不与系统死磕；
+/// 3. 双重左右 Command 识别 + Esc 应急连按上报：同时结合设备级修饰掩码、键码与底层 HID 状态。
 public final class InputBlocker: @unchecked Sendable {
     /// macOS 设备级左 Command 掩码 (NX_DEVICELCMDKEYMASK)
     private static let leftCommandMask: UInt64 = 0x0000_0008
     /// macOS 设备级右 Command 掩码 (NX_DEVICERCMDKEYMASK)
     private static let rightCommandMask: UInt64 = 0x0000_0010
     /// 物理左 Command 键码 (kVK_Command)
-    private static let leftCommandKeyCode: CGKeyCode = 55
+    public static let leftCommandKeyCode: CGKeyCode = 55
     /// 物理右 Command 键码 (kVK_RightCommand)
-    private static let rightCommandKeyCode: CGKeyCode = 54
+    public static let rightCommandKeyCode: CGKeyCode = 54
+    /// 物理 Esc 键码 (kVK_Escape)
+    public static let escapeKeyCode: CGKeyCode = 53
+
+    /// 看门狗判定主线程假死的超时阈值（秒）
+    private static let watchdogTimeoutSeconds: TimeInterval = 3.5
+    /// Tap 超时熔断阈值：3 秒内达到 5 次则强制放行
+    private static let tapTimeoutWindowSeconds: TimeInterval = 3.0
+    private static let tapTimeoutMaxBurst: Int = 5
 
     private let lock = NSLock()
+    private let watchdogQueue = DispatchQueue(label: "io.github.qsw745.CleanLock.watchdog", qos: .userInteractive)
+
     private var isActive = false
     private var lockKeyboard = false
     private var lockMouse = false
     private var tapLeftCommandPressed = false
     private var tapRightCommandPressed = false
+    private var lastMainHeartbeatUptime: TimeInterval = 0
+    private var recentTapTimeoutTimestamps: [TimeInterval] = []
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var retainedSelf: Unmanaged<InputBlocker>?
+    private var watchdogTimer: DispatchSourceTimer?
 
     public var onModifierStateChanged: ((_ leftPressed: Bool, _ rightPressed: Bool) -> Void)?
+    public var onKeyDownForEmergencyEscape: ((_ isEscapeKey: Bool) -> Void)?
+    public var onFailOpenTriggered: (() -> Void)?
 
     public init() {}
 
@@ -38,7 +54,14 @@ public final class InputBlocker: @unchecked Sendable {
         stop()
     }
 
-    /// 启动全局事件拦截
+    /// 由主线程定期调用，向后台看门狗上报健康心跳
+    public func recordMainThreadHeartbeat(at uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        lock.lock()
+        lastMainHeartbeatUptime = uptime
+        lock.unlock()
+    }
+
+    /// 启动全局事件拦截与后台看门狗
     /// - Returns: 若成功创建并挂载 CGEventTap 返回 `true`；若缺少辅助功能权限或系统拒绝则返回 `false`
     @discardableResult
     public func start(lockKeyboard: Bool, lockMouse: Bool) -> Bool {
@@ -66,12 +89,15 @@ public final class InputBlocker: @unchecked Sendable {
             return false
         }
 
+        let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         self.isActive = true
         self.lockKeyboard = lockKeyboard
         self.lockMouse = lockMouse
         self.tapLeftCommandPressed = false
         self.tapRightCommandPressed = false
+        self.lastMainHeartbeatUptime = now
+        self.recentTapTimeoutTimestamps.removeAll()
         self.eventTap = tap
         self.runLoopSource = source
         self.retainedSelf = unmanagedSelf
@@ -79,10 +105,11 @@ public final class InputBlocker: @unchecked Sendable {
 
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+        startWatchdog()
         return true
     }
 
-    /// 彻底停止并释放全局事件拦截器
+    /// 彻底停止并释放全局事件拦截器与后台看门狗（线程安全，可从后台看门狗直接调用）
     public func stop() {
         lock.lock()
         let wasActive = isActive
@@ -91,14 +118,19 @@ public final class InputBlocker: @unchecked Sendable {
         lockMouse = false
         tapLeftCommandPressed = false
         tapRightCommandPressed = false
+        recentTapTimeoutTimestamps.removeAll()
 
         let tap = eventTap
         let source = runLoopSource
         let retained = retainedSelf
+        let timer = watchdogTimer
         eventTap = nil
         runLoopSource = nil
         retainedSelf = nil
+        watchdogTimer = nil
         lock.unlock()
+
+        timer?.cancel()
 
         if let tap {
             CGEvent.tapEnable(tap: tap, enable: false)
@@ -107,6 +139,7 @@ public final class InputBlocker: @unchecked Sendable {
             }
             CFMachPortInvalidate(tap)
         }
+
         if wasActive || retained != nil {
             retained?.release()
         }
@@ -116,6 +149,8 @@ public final class InputBlocker: @unchecked Sendable {
     public func currentCommandKeysState() -> (left: Bool, right: Bool) {
         let hidLeft = CGEventSource.keyState(.hidSystemState, key: Self.leftCommandKeyCode)
         let hidRight = CGEventSource.keyState(.hidSystemState, key: Self.rightCommandKeyCode)
+        let combinedLeft = CGEventSource.keyState(.combinedSessionState, key: Self.leftCommandKeyCode)
+        let combinedRight = CGEventSource.keyState(.combinedSessionState, key: Self.rightCommandKeyCode)
 
         lock.lock()
         let tapActive = isActive
@@ -124,18 +159,64 @@ public final class InputBlocker: @unchecked Sendable {
         lock.unlock()
 
         if tapActive {
-            return (left: hidLeft || tapLeft, right: hidRight || tapRight)
+            return (
+                left: hidLeft || combinedLeft || tapLeft,
+                right: hidRight || combinedRight || tapRight
+            )
         }
-        return (left: hidLeft, right: hidRight)
+        return (left: hidLeft || combinedLeft, right: hidRight || combinedRight)
+    }
+
+    /// 查询底层 Esc 键是否处于按下状态（用于未启用 CGEventTap 的纯调暗模式）
+    public static func isEscapeKeyPhysicallyPressed() -> Bool {
+        CGEventSource.keyState(.hidSystemState, key: escapeKeyCode)
+            || CGEventSource.keyState(.combinedSessionState, key: escapeKeyCode)
+    }
+
+    private func startWatchdog() {
+        let timer = DispatchSource.makeTimerSource(queue: watchdogQueue)
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+
+            self.lock.lock()
+            let active = self.isActive
+            let elapsed = now - self.lastMainHeartbeatUptime
+            let failOpen = self.onFailOpenTriggered
+            self.lock.unlock()
+
+            guard active, elapsed > Self.watchdogTimeoutSeconds else {
+                return
+            }
+
+            // 主线程失去响应：立即从后台线程直接释放事件拦截器，绝不让用户锁死
+            self.stop()
+            if let failOpen {
+                DispatchQueue.main.async {
+                    failOpen()
+                }
+            }
+        }
+
+        lock.lock()
+        if isActive {
+            watchdogTimer = timer
+            lock.unlock()
+            timer.resume()
+        } else {
+            lock.unlock()
+            timer.cancel()
+        }
     }
 
     private static func buildEventMask(lockKeyboard: Bool, lockMouse: Bool) -> CGEventMask {
         var mask: CGEventMask = 0
-        // 始终监听 flagsChanged，以精确捕捉左右 Command 解锁手势
+        // 始终监听 flagsChanged 与 keyDown（若未锁键盘会直接透传），以捕捉双 Command 与 5× Esc 紧急解锁
         mask |= (1 << CGEventType.flagsChanged.rawValue)
+        mask |= (1 << CGEventType.keyDown.rawValue)
 
         if lockKeyboard {
-            mask |= (1 << CGEventType.keyDown.rawValue)
             mask |= (1 << CGEventType.keyUp.rawValue)
             // NX_SYSDEFINED (14)：拦截音量、亮度、媒体播放等系统功能键
             mask |= (1 << 14)
@@ -153,7 +234,7 @@ public final class InputBlocker: @unchecked Sendable {
             for type in mouseTypes {
                 mask |= (1 << type.rawValue)
             }
-            // 触控板手势事件（NSEventTypeGesture=29, Magnify=30, Swipe=31, Rotate=18, SmartMagnify=32）
+            // 触控板手势事件（Rotate=18, Gesture=29, Magnify=30, Swipe=31, SmartMagnify=32）
             for raw: UInt32 in [18, 29, 30, 31, 32] {
                 mask |= (1 << raw)
             }
@@ -183,8 +264,28 @@ public final class InputBlocker: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
 
-        // 系统因超时或输入过载临时禁用 Tap 时，仅在确认仍处于清理态时恢复
+        // 系统因超时或输入异常禁用 Tap：加入熔断计数，连续异常则直接 Fail-Open 解除锁定
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            let now = ProcessInfo.processInfo.systemUptime
+            lock.lock()
+            recentTapTimeoutTimestamps = recentTapTimeoutTimestamps.filter {
+                now - $0 <= Self.tapTimeoutWindowSeconds
+            }
+            recentTapTimeoutTimestamps.append(now)
+            let burstCount = recentTapTimeoutTimestamps.count
+            let failOpen = onFailOpenTriggered
+            lock.unlock()
+
+            if burstCount >= Self.tapTimeoutMaxBurst {
+                stop()
+                if let failOpen {
+                    DispatchQueue.main.async {
+                        failOpen()
+                    }
+                }
+                return Unmanaged.passUnretained(event)
+            }
+
             if let tap {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
@@ -193,8 +294,19 @@ public final class InputBlocker: @unchecked Sendable {
 
         if type == .flagsChanged {
             let rawFlags = event.flags.rawValue
-            let leftDown = (rawFlags & Self.leftCommandMask) != 0
-            let rightDown = (rawFlags & Self.rightCommandMask) != 0
+            let hasAnyCommand = event.flags.contains(.maskCommand)
+            var leftDown = hasAnyCommand && ((rawFlags & Self.leftCommandMask) != 0)
+            var rightDown = hasAnyCommand && ((rawFlags & Self.rightCommandMask) != 0)
+
+            // 兼容部分未设置设备级左右掩码的第三方外接键盘：按物理键码兜底判断
+            if hasAnyCommand && !leftDown && !rightDown {
+                let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+                if keyCode == Self.leftCommandKeyCode {
+                    leftDown = true
+                } else if keyCode == Self.rightCommandKeyCode {
+                    rightDown = true
+                }
+            }
 
             lock.lock()
             tapLeftCommandPressed = leftDown
@@ -208,6 +320,23 @@ public final class InputBlocker: @unchecked Sendable {
                 }
             }
 
+            return shouldLockKeyboard ? nil : Unmanaged.passUnretained(event)
+        }
+
+        if type == .keyDown {
+            let isAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            if !isAutorepeat {
+                let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+                let isEsc = (keyCode == Self.escapeKeyCode)
+                lock.lock()
+                let escapeCallback = onKeyDownForEmergencyEscape
+                lock.unlock()
+                if let escapeCallback {
+                    DispatchQueue.main.async {
+                        escapeCallback(isEsc)
+                    }
+                }
+            }
             return shouldLockKeyboard ? nil : Unmanaged.passUnretained(event)
         }
 

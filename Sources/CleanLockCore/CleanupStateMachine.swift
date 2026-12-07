@@ -4,10 +4,18 @@ import Foundation
 public enum CleanupStopReason: Equatable, Sendable {
     /// 用户通过长按左右 Command 键 3 秒解锁
     case unlockGesture
+    /// 用户通过连续快按 5 次 Esc 紧急逃生解锁
+    case emergencyEscape
+    /// 到达设定的安全自动解锁时长，自动解除全部锁定
+    case safetyTimeout
     /// 用户手动点击解锁按钮（如未锁定鼠标时）或菜单栏退出
     case manualButton
-    /// 系统即将休眠、息屏或锁屏，主动中止清理以防止唤醒后黑屏或输入锁死
+    /// 清理期间关闭了主窗口，出于安全原则自动解除锁定
+    case windowClosed
+    /// 系统即将休眠、息屏、屏保或锁屏，主动中止清理以防止唤醒后黑屏或输入锁死
     case systemSleepOrLock
+    /// 主线程看门狗或事件拦截器熔断保护触发，自动放行输入以防系统假死
+    case watchdogFailOpen
     /// 权限失效或事件拦截器创建失败
     case permissionOrTapFailure
     /// 应用即将退出
@@ -16,10 +24,10 @@ public enum CleanupStopReason: Equatable, Sendable {
 
 /// 清理状态机：作为全应用唯一的清理状态数据源
 ///
-/// 关键约束（彻底根治参考软件的息屏残留 Bug）：
+/// 关键约束（彻底根治参考软件的息屏残留与系统锁死 Bug）：
 /// 1. 仅允许由用户显式点击「开始清理」进入 `.cleaning` 状态；
 /// 2. 休眠、息屏、锁屏、唤醒、窗口重新打开等任何系统事件都绝不会自动触发清理；
-/// 3. 若清理进行中发生休眠/息屏/锁屏，立即转换回 `.idle` 并通知外部销毁所有事件拦截器与遮罩窗口。
+/// 3. 若清理进行中发生休眠/息屏/锁屏/熔断/超时，立即转换回 `.idle` 并销毁全部拦截器与遮罩窗口。
 public struct CleanupStateMachine: Equatable, Sendable {
     public enum Phase: Equatable, Sendable {
         case idle
@@ -75,8 +83,8 @@ public struct CleanupStateMachine: Equatable, Sendable {
     }
 
     /// 系统唤醒 / 屏幕点亮 / 重新打开窗口处理：
-    /// 永远不自动启动清理，确保状态严格保持为 `.idle`（若此前未在清理）
+    /// 永远不自动启动清理，确保状态严格保持为 `.idle`
     public mutating func handleSystemWakeOrReopen() {
-        // 明确不改变状态；若因异常仍停留在非空闲态，由系统休眠钩子已提前清理完毕
+        // 明确不改变状态，绝不自动进入清理模式
     }
 }

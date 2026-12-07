@@ -73,10 +73,35 @@ public struct L10n: Sendable {
         pick(en: "Dim Displays", zh: "调暗屏幕")
     }
 
+    public var autoUnlockTitle: String {
+        pick(en: "Safety Auto-Unlock", zh: "安全自动解锁")
+    }
+
+    public func autoUnlockOptionLabel(_ minutes: Int) -> String {
+        if minutes <= 0 {
+            return pick(en: "Off", zh: "关闭")
+        }
+        return pick(en: "\(minutes) min", zh: "\(minutes) 分钟")
+    }
+
     public var unlockInstruction: String {
         pick(
             en: "Hold down left and right Command keys for 3 seconds to unlock.",
             zh: "同时按住左右 Command 键 3 秒即可解锁。"
+        )
+    }
+
+    public var emergencyEscapeHint: String {
+        pick(
+            en: "Backup escape: press Esc 5× quickly, or lock screen (Touch ID).",
+            zh: "应急解锁：连续快按 5 次 Esc，或按锁屏键（Touch ID）立即退出。"
+        )
+    }
+
+    public func emergencyEscapeProgressText(current: Int, total: Int) -> String {
+        pick(
+            en: "Emergency unlock: Esc \(current)/\(total)…",
+            zh: "应急解锁：已连按 Esc \(current)/\(total)…"
         )
     }
 
@@ -106,6 +131,14 @@ public struct L10n: Sendable {
     public func remainingSecondsText(_ seconds: Double) -> String {
         let formatted = String(format: "%.1f", max(0.0, seconds))
         return pick(en: "\(formatted)s left", zh: "还需 \(formatted) 秒")
+    }
+
+    public func autoUnlockCountdownText(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(ceil(seconds)))
+        let mins = total / 60
+        let secs = total % 60
+        let clock = String(format: "%02d:%02d", mins, secs)
+        return pick(en: "Auto-unlock in \(clock)", zh: "\(clock) 后自动解锁")
     }
 
     public var noOptionSelectedHint: String {
@@ -151,6 +184,27 @@ public struct L10n: Sendable {
         )
     }
 
+    public var autoStoppedOnTimeoutNotice: String {
+        pick(
+            en: "Safety timer reached — input and display were unlocked automatically.",
+            zh: "已到达安全自动解锁时长，所有键鼠与屏幕保护已自动解除。"
+        )
+    }
+
+    public var autoStoppedOnEmergencyEscapeNotice: String {
+        pick(
+            en: "Unlocked via emergency 5× Esc shortcut.",
+            zh: "已通过连续 5 次 Esc 应急快捷键安全解锁。"
+        )
+    }
+
+    public var autoStoppedOnFailOpenNotice: String {
+        pick(
+            en: "Safety fail-open triggered to prevent input lockup.",
+            zh: "安全看门狗已自动熔断并解除锁定，防止系统输入卡死。"
+        )
+    }
+
     public var menuOpenWindow: String {
         pick(en: "Show CleanLock", zh: "显示主窗口")
     }
@@ -173,8 +227,8 @@ public struct L10n: Sendable {
 
     public var dimOnlyEscHint: String {
         pick(
-            en: "Hold left & right ⌘ for 3s, or click Unlock.",
-            zh: "按住左右 ⌘ 键 3 秒，或点击解锁按钮即可退出。"
+            en: "Hold left & right ⌘ for 3s, press Esc 5×, or click Unlock.",
+            zh: "按住左右 ⌘ 键 3 秒、连按 5 次 Esc，或点击解锁按钮即可退出。"
         )
     }
 
@@ -186,14 +240,14 @@ public struct L10n: Sendable {
                 "Lost anything lately? You might find it under those keys!",
                 "Ready to wipe? Lock your keys and clean without a single typo!",
                 "Dim the screen to spot every fingerprint and speck of dust.",
-                "Hold both Command keys for 3 seconds whenever you're done!"
+                "Hold both Command keys for 3s—or tap Esc 5× anytime as backup!"
             ]
         case .simplifiedChinese:
             return [
                 "最近丢过什么东西吗？说不定就藏在键帽底下！",
                 "准备擦拭电脑啦？锁定键鼠，放心擦拭不怕误触！",
                 "开启调暗屏幕，指纹和灰尘瞬间一目了然。",
-                "擦完随时同时按住左右 Command 键 3 秒就能解锁！"
+                "擦完按住左右 Command 键 3 秒解锁，或连按 5 次 Esc 应急退出！"
             ]
         }
     }
