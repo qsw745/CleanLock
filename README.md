@@ -40,7 +40,7 @@ CleanLock is engineered with **6 independent anti-lockout fail-safes** so you wi
 
 - macOS 13.0 (Ventura) or later
 - Swift 5.9+ / Xcode 15+ (to build from source)
-- **Accessibility Permission** (`System Settings → Privacy & Security → Accessibility`) when locking keyboard or mouse input
+- **Input control permission** in System Settings → Privacy & Security when locking keyboard or mouse input. Use System & App Protection Override on macOS 27.3 or later, or Accessibility on earlier versions.
 
 ## Build & Run
 

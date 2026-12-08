@@ -27,4 +27,18 @@ final class LocalizationTests: XCTestCase {
         XCTAssertFalse(en.mascotTips.isEmpty)
         XCTAssertEqual(en.mascotTips.count, zh.mascotTips.count)
     }
+
+    func testInputControlPermissionInstructionsMatchSystemSettings() {
+        let en = L10n(language: .english)
+        let zh = L10n(language: .simplifiedChinese)
+
+        if #available(macOS 27.3, *) {
+            XCTAssertTrue(en.permissionBannerBody.contains("System & App Protection Override"))
+            XCTAssertTrue(zh.permissionBannerBody.contains("系统与App保护覆盖"))
+            XCTAssertTrue(zh.permissionDeniedAlertMessage.contains("控制整台Mac和所有App"))
+        } else {
+            XCTAssertTrue(en.permissionBannerBody.contains("Accessibility"))
+            XCTAssertTrue(zh.permissionBannerBody.contains("辅助功能"))
+        }
+    }
 }

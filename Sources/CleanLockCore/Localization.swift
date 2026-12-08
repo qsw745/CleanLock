@@ -200,16 +200,25 @@ public struct L10n: Sendable {
     }
 
     public var permissionBannerTitle: String {
-        pick(
+        if #available(macOS 27.3, *) {
+            return pick(en: "Input control permission required", zh: "需要锁定键鼠权限")
+        }
+        return pick(
             en: "Accessibility permission required",
             zh: "需要「辅助功能」权限"
         )
     }
 
     public var permissionBannerBody: String {
-        pick(
-            en: "Enable CleanLock in Accessibility settings. If macOS asks to choose apps, click \"Override System Protection\" for global key/mouse locking.",
-            zh: "请在「辅助功能」中开启 CleanLock。若弹出「选取可控制的 App」，请点击左下角「覆盖系统保护」以允许全局锁定键鼠。"
+        if #available(macOS 27.3, *) {
+            return pick(
+                en: "Open System & App Protection Override and add CleanLock from Applications.",
+                zh: "打开「系统与App保护覆盖」，从「应用程序」添加 CleanLock。"
+            )
+        }
+        return pick(
+            en: "Enable CleanLock in Privacy & Security → Accessibility.",
+            zh: "请在「隐私与安全 → 辅助功能」中开启 CleanLock。"
         )
     }
 
@@ -222,9 +231,15 @@ public struct L10n: Sendable {
     }
 
     public var permissionDeniedAlertMessage: String {
-        pick(
-            en: "CleanLock needs global Accessibility access in System Settings → Privacy & Security → Accessibility. If macOS shows \"Choose apps CleanLock can control\", select \"Override System Protection\" so keyboard and mouse input can be blocked across all apps.",
-            zh: "CleanLock 需要在「系统设置 → 隐私与安全性 → 辅助功能」中获得全局授权。如果系统弹出「选取“CleanLock”可控制的 App」，请点击左下角的「覆盖系统保护」，才能在所有界面下锁定键盘和鼠标。"
+        if #available(macOS 27.3, *) {
+            return pick(
+                en: "In Privacy & Security → System & App Protection Override, check that CleanLock can control the entire Mac and all apps. If you just granted access, quit and reopen CleanLock.",
+                zh: "请在「隐私与安全 → 系统与App保护覆盖」中确认 CleanLock 可以「控制整台Mac和所有App」。如果刚完成授权，请退出并重新打开 CleanLock。"
+            )
+        }
+        return pick(
+            en: "Enable CleanLock in System Settings → Privacy & Security → Accessibility. If you just granted access, quit and reopen CleanLock.",
+            zh: "请在「系统设置 → 隐私与安全 → 辅助功能」中开启 CleanLock。如果刚完成授权，请退出并重新打开 CleanLock。"
         )
     }
 
