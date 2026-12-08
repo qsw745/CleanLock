@@ -167,8 +167,8 @@ private struct UnlockHUDView: View {
                 }
             }
 
-            // 中部实时交互 Mac 左右 Command 键帽
-            HStack(spacing: 10) {
+            // 中部实时交互 Mac 左右 Command 键帽：[ 左 ⌘ command ] + [ ⌘ 右 command ]
+            HStack(spacing: 16) {
                 MacCommandKeycapView(
                     side: .left,
                     isPressed: leftPressed,
@@ -177,9 +177,9 @@ private struct UnlockHUDView: View {
                     sideBadge: l10n.leftCommandLabel
                 )
 
-                MacSpacebarGhostView(
-                    label: l10n.spaceKeyLabel,
+                CommandPlusConnectorView(
                     isBothHeld: isHolding,
+                    isCompleted: progress >= 0.99,
                     isDarkSurface: true
                 )
 
@@ -191,6 +191,7 @@ private struct UnlockHUDView: View {
                     sideBadge: l10n.rightCommandLabel
                 )
             }
+            .frame(maxWidth: .infinity)
 
             // 底部 3 秒水平进度条（直观展示还需按住多久）
             GeometryReader { geo in

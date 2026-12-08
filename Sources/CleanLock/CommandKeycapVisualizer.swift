@@ -49,70 +49,70 @@ struct MacCommandKeycapView: View {
 
     var body: some View {
         let pressDepth: CGFloat = isPressed ? 2.5 : 0.0
-        let baseOffset: CGFloat = isPressed ? 0.5 : 3.0
+        let baseOffset: CGFloat = isPressed ? 0.5 : 3.2
 
         ZStack {
             // 底部 3D 键帽厚度阴影底座
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(isPressed ? Color(red: 0.0, green: 0.30, blue: 0.72) : idleBaseFill)
                 .offset(y: baseOffset)
 
             // 键帽顶面
             ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(
                         isPressed
                             ? AnyShapeStyle(activeGradient)
                             : AnyShapeStyle(idleTopFill)
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .stroke(
                                 isPressed ? Color.white.opacity(0.55) : idleBorder,
-                                lineWidth: isPressed ? 1.2 : 1
+                                lineWidth: isPressed ? 1.3 : 1
                             )
                     )
 
-                VStack(spacing: 1) {
+                VStack(spacing: 2) {
                     HStack {
                         if side == .left {
                             Text(sideBadge)
-                                .font(.system(size: 9, weight: .medium))
-                                .foregroundStyle(isPressed ? Color.white.opacity(0.85) : secondaryLabelColor)
-                            Spacer(minLength: 2)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(isPressed ? Color.white.opacity(0.88) : secondaryLabelColor)
+                            Spacer(minLength: 4)
                             Text("⌘")
-                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .font(.system(size: 16, weight: .semibold, design: .rounded))
                                 .foregroundStyle(isPressed ? .white : primaryLabelColor)
                         } else {
                             Text("⌘")
-                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .font(.system(size: 16, weight: .semibold, design: .rounded))
                                 .foregroundStyle(isPressed ? .white : primaryLabelColor)
-                            Spacer(minLength: 2)
+                            Spacer(minLength: 4)
                             Text(sideBadge)
-                                .font(.system(size: 9, weight: .medium))
-                                .foregroundStyle(isPressed ? Color.white.opacity(0.85) : secondaryLabelColor)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(isPressed ? Color.white.opacity(0.88) : secondaryLabelColor)
                         }
                     }
 
                     Text("command")
-                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
                         .foregroundStyle(isPressed ? Color.white.opacity(0.95) : secondaryLabelColor)
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
             }
             .offset(y: pressDepth)
             .shadow(
                 color: isPressed
                     ? (isCompleted ? Color.green.opacity(0.42) : Color(red: 0.0, green: 0.52, blue: 1.0).opacity(0.45))
                     : Color.black.opacity(isDarkSurface ? 0.25 : 0.06),
-                radius: isPressed ? 8 : 2,
+                radius: isPressed ? 9 : 2,
                 x: 0,
                 y: isPressed ? 1 : 2
             )
         }
-        .frame(width: 82, height: 42)
+        .frame(width: 118, height: 48)
         .scaleEffect(isPressed ? 0.97 : 1.0)
         .animation(.spring(response: 0.14, dampingFraction: 0.72), value: isPressed)
         .animation(.easeInOut(duration: 0.18), value: isCompleted)
@@ -123,43 +123,36 @@ struct MacCommandKeycapView: View {
     }
 
     private var secondaryLabelColor: Color {
-        isDarkSurface ? Color.white.opacity(0.65) : .secondary
+        isDarkSurface ? Color.white.opacity(0.68) : .secondary
     }
 }
 
-/// 位于左右 Command 键帽之间的弱化空格键示意，帮助用户一眼对应真实 Mac 键盘布局
-struct MacSpacebarGhostView: View {
-    let label: String
+/// 左右 Command 键帽之间的「+」连接徽章，明确表达“同时按住左右两颗 Command 键”
+struct CommandPlusConnectorView: View {
     let isBothHeld: Bool
+    let isCompleted: Bool
     let isDarkSurface: Bool
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isDarkSurface ? Color.white.opacity(0.05) : Color.primary.opacity(0.035))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(
-                            isDarkSurface ? Color.white.opacity(0.11) : Color.primary.opacity(0.09),
-                            style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                        )
+            Circle()
+                .fill(
+                    isBothHeld
+                        ? (isCompleted ? Color(red: 0.14, green: 0.76, blue: 0.52) : Color(red: 0.04, green: 0.54, blue: 1.0))
+                        : (isDarkSurface ? Color.white.opacity(0.10) : Color.primary.opacity(0.06))
                 )
+                .frame(width: 28, height: 28)
 
-            HStack(spacing: 4) {
-                Image(systemName: "plus")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(
-                        isBothHeld
-                            ? Color(red: 0.16, green: 0.76, blue: 1.0)
-                            : (isDarkSurface ? Color.white.opacity(0.35) : Color.secondary.opacity(0.6))
-                    )
-                Text(label)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(isDarkSurface ? Color.white.opacity(0.38) : Color.secondary.opacity(0.65))
-            }
+            Image(systemName: "plus")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(
+                    isBothHeld
+                        ? .white
+                        : (isDarkSurface ? Color.white.opacity(0.65) : .secondary)
+                )
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 36)
+        .scaleEffect(isBothHeld ? 1.08 : 1.0)
+        .animation(.spring(response: 0.18, dampingFraction: 0.7), value: isBothHeld)
     }
 }
 
@@ -185,7 +178,7 @@ struct UnlockGestureGuideCard: View {
     var body: some View {
         let l10n = coordinator.l10n
 
-        VStack(spacing: 11) {
+        VStack(spacing: 12) {
             // 顶部状态引导行
             HStack(spacing: 7) {
                 Image(systemName: statusSymbol)
@@ -203,8 +196,8 @@ struct UnlockGestureGuideCard: View {
                 badgePill(l10n: l10n)
             }
 
-            // 实体感 Mac 底部键盘行：[ 左 ⌘ ] [ 空格键 ] [ 右 ⌘ ]
-            HStack(spacing: 8) {
+            // 清晰直观的双 Command 键帽组合：[ 左 ⌘ command ] + [ ⌘ 右 command ]
+            HStack(spacing: 16) {
                 MacCommandKeycapView(
                     side: .left,
                     isPressed: leftPressed,
@@ -213,9 +206,9 @@ struct UnlockGestureGuideCard: View {
                     sideBadge: l10n.leftCommandLabel
                 )
 
-                MacSpacebarGhostView(
-                    label: l10n.spaceKeyLabel,
+                CommandPlusConnectorView(
                     isBothHeld: isHoldingBoth,
+                    isCompleted: activeProgress >= 0.99,
                     isDarkSurface: false
                 )
 
@@ -227,6 +220,7 @@ struct UnlockGestureGuideCard: View {
                     sideBadge: l10n.rightCommandLabel
                 )
             }
+            .frame(maxWidth: .infinity)
             .padding(.bottom, 2)
 
             // 实时 3 秒按住进度条
