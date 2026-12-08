@@ -21,6 +21,13 @@ if [[ ! -f "$EXECUTABLE" ]]; then
 fi
 
 echo "==> Packaging $APP_BUNDLE..."
+# 打包前先退出正在运行的旧版 CleanLock，避免 open 启动时仍复用内存中的旧进程
+if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
+    echo "==> Stopping running $APP_NAME process..."
+    pkill -x "$APP_NAME" || true
+    sleep 0.4
+fi
+
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources"

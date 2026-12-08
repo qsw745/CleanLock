@@ -84,7 +84,7 @@ public final class CleanupCoordinator: ObservableObject {
 
         configureCallbacks()
         registerSystemLifecycleObservers()
-        startPermissionPolling()
+        startPermissionPollingIfNeeded()
         startIdlePreviewMonitoring()
     }
 
@@ -296,7 +296,7 @@ public final class CleanupCoordinator: ObservableObject {
         }
         distributedObservers.append(unlockToken)
 
-        // 4. 应用激活/失活时按需启停空闲键帽预览（后台 0 CPU 占用）；应用退出无条件释放全部锁
+        // 4. 应用激活/失活时按需启停空闲键帽预览与权限轮询（后台 0 CPU 占用）；应用退出无条件释放全部锁
         let activeToken = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
@@ -305,6 +305,7 @@ public final class CleanupCoordinator: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.refreshAccessibilityStatus()
+                self.startPermissionPollingIfNeeded()
                 if !self.stateMachine.isCleaning {
                     self.startIdlePreviewMonitoring()
                 }
@@ -320,6 +321,7 @@ public final class CleanupCoordinator: ObservableObject {
             Task { @MainActor in
                 guard let self, !self.stateMachine.isCleaning else { return }
                 self.stopIdlePreviewMonitoring()
+                self.stopPermissionPolling()
             }
         }
         appObservers.append(resignToken)
@@ -352,7 +354,7 @@ public final class CleanupCoordinator: ObservableObject {
         refreshAccessibilityStatus()
     }
 
-    /// 仅在前台非清理态下监听左右 Command 键，供用户直观看到键帽按下反馈并提前试练 3 秒解锁
+    /// 仅在前台非清理态下通过事件驱动监听左右 Command 键（空闲 0% CPU 占用；仅在按键按住时短暂启动进度定时器）
     private func startIdlePreviewMonitoring() {
         guard !stateMachine.isCleaning else { return }
         stopIdlePreviewMonitoring()
@@ -363,14 +365,6 @@ public final class CleanupCoordinator: ObservableObject {
             }
             return event
         }
-
-        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.pollIdleCommandPreview(localEvent: nil)
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        previewPollTimer = timer
     }
 
     private func stopIdlePreviewMonitoring() {
@@ -388,6 +382,18 @@ public final class CleanupCoordinator: ObservableObject {
             practiceProgress = 0
             practiceRemainingSeconds = 3.0
         }
+    }
+
+    private func ensurePreviewTimerRunning() {
+        guard previewPollTimer == nil, !stateMachine.isCleaning else { return }
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.pollIdleCommandPreview(localEvent: nil)
+            }
+        }
+        timer.tolerance = 0.015
+        RunLoop.main.add(timer, forMode: .common)
+        previewPollTimer = timer
     }
 
     private func pollIdleCommandPreview(localEvent: NSEvent?) {
@@ -409,6 +415,13 @@ public final class CleanupCoordinator: ObservableObject {
 
         isLeftCommandPressed = leftDown
         isRightCommandPressed = rightDown
+
+        if leftDown || rightDown {
+            ensurePreviewTimerRunning()
+        } else {
+            previewPollTimer?.invalidate()
+            previewPollTimer = nil
+        }
 
         let now = ProcessInfo.processInfo.systemUptime
         let completed = practiceTracker.update(leftPressed: leftDown, rightPressed: rightDown, at: now)
@@ -438,16 +451,29 @@ public final class CleanupCoordinator: ObservableObject {
         unlockPollTimer = nil
     }
 
-    private func startPermissionPolling() {
-        permissionPollTimer?.invalidate()
+    private func startPermissionPollingIfNeeded() {
+        guard !isAccessibilityTrusted else {
+            stopPermissionPolling()
+            return
+        }
+        guard permissionPollTimer == nil else { return }
         let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.isAccessibilityTrusted else { return }
+                guard let self else { return }
                 self.refreshAccessibilityStatus()
+                if self.isAccessibilityTrusted {
+                    self.stopPermissionPolling()
+                }
             }
         }
+        timer.tolerance = 0.3
         RunLoop.main.add(timer, forMode: .common)
         permissionPollTimer = timer
+    }
+
+    private func stopPermissionPolling() {
+        permissionPollTimer?.invalidate()
+        permissionPollTimer = nil
     }
 
     private func pollActiveCleanupState() {

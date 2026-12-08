@@ -208,8 +208,8 @@ public struct L10n: Sendable {
 
     public var permissionBannerBody: String {
         pick(
-            en: "Grant CleanLock access in System Settings to block keyboard and mouse input.",
-            zh: "请在系统设置中允许 CleanLock，才能拦截键盘和鼠标输入。"
+            en: "Enable CleanLock in Accessibility settings. If macOS asks to choose apps, click \"Override System Protection\" for global key/mouse locking.",
+            zh: "请在「辅助功能」中开启 CleanLock。若弹出「选取可控制的 App」，请点击左下角「覆盖系统保护」以允许全局锁定键鼠。"
         )
     }
 
@@ -223,8 +223,8 @@ public struct L10n: Sendable {
 
     public var permissionDeniedAlertMessage: String {
         pick(
-            en: "CleanLock needs Accessibility permission in System Settings → Privacy & Security → Accessibility. After enabling it, click Start Cleanup again.",
-            zh: "CleanLock 需要在「系统设置 → 隐私与安全性 → 辅助功能」中获得授权。开启后再次点击「开始清理」即可生效。"
+            en: "CleanLock needs global Accessibility access in System Settings → Privacy & Security → Accessibility. If macOS shows \"Choose apps CleanLock can control\", select \"Override System Protection\" so keyboard and mouse input can be blocked across all apps.",
+            zh: "CleanLock 需要在「系统设置 → 隐私与安全性 → 辅助功能」中获得全局授权。如果系统弹出「选取“CleanLock”可控制的 App」，请点击左下角的「覆盖系统保护」，才能在所有界面下锁定键盘和鼠标。"
         )
     }
 
