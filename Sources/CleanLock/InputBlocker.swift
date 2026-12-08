@@ -2,14 +2,18 @@ import Foundation
 import CoreGraphics
 import AppKit
 
-/// 全局键鼠事件拦截器（基于 macOS CGEventTap，内置多层防锁死保险丝）
+/// 进程退出时的底层兜底：确保鼠标硬件与光标始终恢复联动
+private func cleanLockRestoreMouseAtExit() {
+    CGAssociateMouseAndMouseCursorPosition(1)
+}
+
+/// 全局键鼠事件拦截器（基于 macOS CGEventTap + WindowServer 光标解耦，内置多层防锁死保险丝）
 ///
-/// 防锁死安全机制：
-/// 1. 独立后台看门狗（Watchdog）：在独立并发队列每秒检查主线程心跳，若主线程卡顿超过 3.5 秒，
-///    直接从后台线程安全停用并销毁 CGEventTap，确保键盘鼠标绝不会因界面卡死而永久失灵；
-/// 2. Tap 超时熔断器（Circuit Breaker）：若 3 秒内发生 ≥ 5 次 `tapDisabledByTimeout`，
-///    立即触发 Fail-Open 放行并退出清理，绝不与系统死磕；
-/// 3. 双重左右 Command 识别 + Esc 应急连按上报：同时结合设备级修饰掩码、键码与底层 HID 状态。
+/// 鼠标锁定原理：
+/// 仅在 CGEventTap 中吞掉 `.mouseMoved` 只能阻止应用收到悬停事件，WindowServer 仍会移动屏幕上的光标箭头；
+/// 因此开启「锁定鼠标」时，需同时调用 `CGAssociateMouseAndMouseCursorPosition(0)` 冻结光标移动，
+/// 并在 `CGEventTap` 中拦截点击、拖拽、滚轮、Force Touch 压感与触控板多指手势；
+/// 退出清理、看门狗熔断、息屏或进程结束时无条件恢复 `CGAssociateMouseAndMouseCursorPosition(1)`。
 public final class InputBlocker: @unchecked Sendable {
     /// macOS 设备级左 Command 掩码 (NX_DEVICELCMDKEYMASK)
     private static let leftCommandMask: UInt64 = 0x0000_0008
@@ -28,12 +32,18 @@ public final class InputBlocker: @unchecked Sendable {
     private static let tapTimeoutWindowSeconds: TimeInterval = 3.0
     private static let tapTimeoutMaxBurst: Int = 5
 
+    private static let registerAtExitOnce: Void = {
+        atexit(cleanLockRestoreMouseAtExit)
+    }()
+
     private let lock = NSLock()
     private let watchdogQueue = DispatchQueue(label: "io.github.qsw745.CleanLock.watchdog", qos: .userInteractive)
 
     private var isActive = false
     private var lockKeyboard = false
     private var lockMouse = false
+    private var mouseCursorFrozen = false
+    private var frozenCursorLocation: CGPoint?
     private var tapLeftCommandPressed = false
     private var tapRightCommandPressed = false
     private var lastMainHeartbeatUptime: TimeInterval = 0
@@ -48,7 +58,9 @@ public final class InputBlocker: @unchecked Sendable {
     public var onKeyDownForEmergencyEscape: ((_ isEscapeKey: Bool) -> Void)?
     public var onFailOpenTriggered: (() -> Void)?
 
-    public init() {}
+    public init() {
+        _ = Self.registerAtExitOnce
+    }
 
     deinit {
         stop()
@@ -61,7 +73,7 @@ public final class InputBlocker: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// 启动全局事件拦截与后台看门狗
+    /// 启动全局事件拦截、光标冻结（若勾选锁定鼠标）与后台看门狗
     /// - Returns: 若成功创建并挂载 CGEventTap 返回 `true`；若缺少辅助功能权限或系统拒绝则返回 `false`
     @discardableResult
     public func start(lockKeyboard: Bool, lockMouse: Bool) -> Bool {
@@ -89,11 +101,15 @@ public final class InputBlocker: @unchecked Sendable {
             return false
         }
 
+        let currentCursor = CGEvent(source: nil)?.location
         let now = ProcessInfo.processInfo.systemUptime
+
         lock.lock()
         self.isActive = true
         self.lockKeyboard = lockKeyboard
         self.lockMouse = lockMouse
+        self.mouseCursorFrozen = lockMouse
+        self.frozenCursorLocation = lockMouse ? currentCursor : nil
         self.tapLeftCommandPressed = false
         self.tapRightCommandPressed = false
         self.lastMainHeartbeatUptime = now
@@ -105,17 +121,26 @@ public final class InputBlocker: @unchecked Sendable {
 
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+
+        if lockMouse {
+            // 解除鼠标/触控板与屏幕光标的底层联动，彻底冻结光标移动
+            CGAssociateMouseAndMouseCursorPosition(0)
+        }
+
         startWatchdog()
         return true
     }
 
-    /// 彻底停止并释放全局事件拦截器与后台看门狗（线程安全，可从后台看门狗直接调用）
+    /// 彻底停止并释放全局事件拦截器、恢复鼠标光标联动与停止后台看门狗（线程安全）
     public func stop() {
         lock.lock()
         let wasActive = isActive
+        let wasFrozen = mouseCursorFrozen
         isActive = false
         lockKeyboard = false
         lockMouse = false
+        mouseCursorFrozen = false
+        frozenCursorLocation = nil
         tapLeftCommandPressed = false
         tapRightCommandPressed = false
         recentTapTimeoutTimestamps.removeAll()
@@ -131,6 +156,11 @@ public final class InputBlocker: @unchecked Sendable {
         lock.unlock()
 
         timer?.cancel()
+
+        // 无论之前是否冻结，始终恢复鼠标与光标联动，防止光标卡死
+        if wasFrozen || wasActive {
+            CGAssociateMouseAndMouseCursorPosition(1)
+        }
 
         if let tap {
             CGEvent.tapEnable(tap: tap, enable: false)
@@ -190,7 +220,7 @@ public final class InputBlocker: @unchecked Sendable {
                 return
             }
 
-            // 主线程失去响应：立即从后台线程直接释放事件拦截器，绝不让用户锁死
+            // 主线程失去响应：立即从后台线程直接释放事件拦截器并恢复鼠标联动，绝不让用户锁死
             self.stop()
             if let failOpen {
                 DispatchQueue.main.async {
@@ -229,13 +259,14 @@ public final class InputBlocker: @unchecked Sendable {
                 .otherMouseDown, .otherMouseUp,
                 .mouseMoved,
                 .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-                .scrollWheel
+                .scrollWheel,
+                .tabletPointer, .tabletProximity
             ]
             for type in mouseTypes {
                 mask |= (1 << type.rawValue)
             }
-            // 触控板手势事件（Rotate=18, Gesture=29, Magnify=30, Swipe=31, SmartMagnify=32）
-            for raw: UInt32 in [18, 29, 30, 31, 32] {
+            // 触控板手势与压感事件（Rotate=18, Gesture=29, Magnify=30, Swipe=31, SmartMagnify=32, Pressure=34）
+            for raw: UInt32 in [18, 29, 30, 31, 32, 34] {
                 mask |= (1 << raw)
             }
         }
@@ -256,6 +287,7 @@ public final class InputBlocker: @unchecked Sendable {
         let active = isActive
         let shouldLockKeyboard = lockKeyboard
         let shouldLockMouse = lockMouse
+        let lockedPoint = frozenCursorLocation
         let tap = eventTap
         lock.unlock()
 
@@ -345,6 +377,11 @@ public final class InputBlocker: @unchecked Sendable {
         }
 
         if shouldLockMouse && isMouseOrGestureEvent(type) {
+            // 针对个别特殊指针驱动兜底锚定光标坐标，防止位移
+            if (type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged),
+               let lockedPoint {
+                CGWarpMouseCursorPosition(lockedPoint)
+            }
             return nil
         }
 
@@ -368,10 +405,11 @@ public final class InputBlocker: @unchecked Sendable {
              .otherMouseDown, .otherMouseUp,
              .mouseMoved,
              .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-             .scrollWheel:
+             .scrollWheel,
+             .tabletPointer, .tabletProximity:
             return true
         default:
-            return [18, 29, 30, 31, 32].contains(type.rawValue)
+            return [18, 29, 30, 31, 32, 34].contains(type.rawValue)
         }
     }
 }
