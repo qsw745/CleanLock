@@ -18,7 +18,7 @@
 
 - **Lock Keyboard**: Blocks regular keys, modifiers, and media/system keys (volume, brightness, playback) while you wipe down your keyboard.
 - **Lock Mouse & Trackpad**: Blocks clicks, pointer movement, scrolling, and trackpad gestures.
-- **Dim Displays**: Smoothly darkens all connected displays (built-in and external) with pure AppKit overlay windows so dust and smudges stand out clearly—without mutating hardware brightness or gamma tables.
+- **Dim Displays** covers every screen with a black overlay and temporarily lowers the built-in backlight on supported Macs.
 - **Bulletproof 3-Second Unlock**: Hold down **Left + Right Command (`⌘`)** keys for 3 seconds to unlock, complete with a subtle live progress ring HUD.
 - **Bilingual (English & 简体中文)**: Follows macOS system language automatically, with instant in-app switching (`Auto / English / 简体中文`).
 - **Native & Lightweight**: Built with pure Swift & SwiftUI for macOS 13+, with a convenient Menu Bar icon and zero Electron overhead.
@@ -29,8 +29,8 @@ Many macOS cleaning utilities suffer from a dangerous bug when **Dim Displays** 
 
 CleanLock is engineered with **6 independent anti-lockout fail-safes** so you will **never** be forced to reboot your Mac:
 
-1. **Pure Window-Based Dimming**: Never touches private brightness or hardware Gamma LUT APIs. When cleanup ends or the app exits, every dim overlay window is immediately destroyed.
-2. **Strict Sleep / Lock / Screensaver Abort**: Subscribes to `willSleep`, `screensDidSleep`, `sessionDidResignActive`, `willPowerOff`, `com.apple.screenIsLocked`, and `com.apple.screensaver.didstart`. Tapping Touch ID / Lock Screen or closing the lid immediately releases all locks—and waking up never auto-starts cleanup.
+1. **Display restoration** removes the overlays and restores the saved backlight level when cleanup ends.
+2. **Idle protection** pauses the automatic screen saver and display sleep only during cleanup. CleanLock leaves system settings unchanged. Manual locking, sleep, session switching, or an actual screen saver launch still ends cleanup. Waking the Mac never restarts cleanup.
 3. **Dual-Source `⌘ + ⌘` Detection**: Combines device-dependent `CGEventTap` modifier masks (`0x08` / `0x10`), physical keycode fallback, and direct `.hidSystemState` / `.combinedSessionState` polling so holding Left + Right Command for 3s unlocks reliably.
 4. **Backup Emergency Escape (`5× Esc`)**: Rapidly tapping `Esc` 5 times within 2.5s immediately unlocks (any other key in between resets the counter so wiping cloth cannot trigger it). Lifesaver on compact/external keyboards without a Right Command key!
 5. **Configurable Safety Auto-Unlock Timer (Dead-Man's Switch)**: Defaults to 10 minutes (`3 / 5 / 10 / 15 / 30 min` or `Off`). Even if every key stopped working, CleanLock automatically unlocks when the timer expires.

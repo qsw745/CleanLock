@@ -243,6 +243,13 @@ public struct L10n: Sendable {
         )
     }
 
+    public var displayAssertionFailedNotice: String {
+        pick(
+            en: "Could not pause automatic display sleep. Cleanup did not start. Please try again.",
+            zh: "无法暂停自动息屏，清理模式未启动。请重试。"
+        )
+    }
+
     public var autoStoppedOnSleepNotice: String {
         pick(
             en: "Cleanup ended automatically when your Mac went to sleep or locked.",

@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import Combine
 import CleanLockCore
+import os
 
 /// CleanLock 应用核心协调器
 ///
@@ -48,6 +49,8 @@ public final class CleanupCoordinator: ObservableObject {
     private var practiceTracker = UnlockGestureTracker(requiredDuration: 3.0)
     private var emergencyEscapeTracker = EmergencyEscapeTracker(requiredTapCount: 5, timeWindow: 2.5)
     private var cleanupStartedUptime: TimeInterval?
+    private var displayAssertion: CleanupDisplayAssertion?
+    private let logger = Logger(subsystem: "io.github.qsw745.CleanLock", category: "Cleanup")
     private var lastPolledEscapePressed = false
 
     private let optionsStore: CleanupOptionsStore
@@ -81,6 +84,7 @@ public final class CleanupCoordinator: ObservableObject {
         self.options = optionsStore.load()
         self.languagePreference = languageStore.load()
         self.isAccessibilityTrusted = AccessibilityChecker.isTrusted(prompt: false)
+        logger.notice("CleanLock ready, inputControl=\(self.isAccessibilityTrusted, privacy: .public)")
 
         configureCallbacks()
         registerSystemLifecycleObservers()
@@ -138,14 +142,29 @@ public final class CleanupCoordinator: ObservableObject {
         }
 
         let selectedOptions = options
+        // 获取失败时不锁输入。后续启动失败时，局部对象析构自动释放请求。
+        guard let assertion = CleanupDisplayAssertion() else {
+            statusNotice = l10n.displayAssertionFailedNotice
+            return
+        }
 
         // 仅在需要拦截键鼠输入时创建 CGEventTap；仅调暗屏幕时无需拦截输入，通过 HID 轮询 + 按钮解锁
         if selectedOptions.requiresAccessibilityPermission {
             let started = inputBlocker.start(
                 lockKeyboard: selectedOptions.lockKeyboard,
                 lockMouse: selectedOptions.lockMouse
-            )
+            ) { [weak self, weak assertion] in
+                // 主线程卡住时也必须立即恢复自动息屏与背光。
+                guard let assertion else { return }
+                assertion.end()
+                DisplayDimmer.emergencyRestoreHardwareBrightness()
+                Task { @MainActor in
+                    guard let self, self.displayAssertion === assertion else { return }
+                    self.stopCleanup(reason: .watchdogFailOpen)
+                }
+            }
             guard started else {
+                logger.error("Cleanup start failed: event tap unavailable")
                 showPermissionAlert = true
                 return
             }
@@ -156,17 +175,19 @@ public final class CleanupCoordinator: ObservableObject {
             return
         }
 
+        displayAssertion = assertion
         stopIdlePreviewMonitoring()
         unlockTracker.reset()
         practiceTracker.reset()
         emergencyEscapeTracker.reset()
         lastPolledEscapePressed = false
         cleanupStartedUptime = ProcessInfo.processInfo.systemUptime
+        logger.notice("Cleanup started, autoUnlockMinutes=\(selectedOptions.autoUnlockMinutes, privacy: .public)")
         inputBlocker.recordMainThreadHeartbeat()
         syncPublishedState()
 
         if selectedOptions.dimDisplays {
-            displayDimmer.activate()
+            displayDimmer.activate(allowPointerInteraction: !selectedOptions.lockMouse)
         }
 
         unlockHUD.show(coordinator: self)
@@ -174,8 +195,13 @@ public final class CleanupCoordinator: ObservableObject {
     }
 
     /// 立即结束清理模式，无条件释放所有事件拦截器、调暗遮罩、HUD 与计时器
-    public func stopCleanup(reason: CleanupStopReason) {
+    public func stopCleanup(reason: CleanupStopReason, systemEvent: Notification.Name? = nil) {
         let wasCleaning = stateMachine.stop(reason: reason)
+        if wasCleaning {
+            let elapsed = cleanupStartedUptime.map { Int(ProcessInfo.processInfo.systemUptime - $0) } ?? 0
+            let event = systemEvent?.rawValue ?? "-"
+            logger.notice("Cleanup stopped, reason=\(String(describing: reason), privacy: .public) event=\(event, privacy: .public) elapsedSeconds=\(elapsed, privacy: .public)")
+        }
 
         // 无论状态机原状态如何，无条件释放全部底层资源，彻底杜绝残留锁死
         forceReleaseAllResources()
@@ -207,6 +233,8 @@ public final class CleanupCoordinator: ObservableObject {
     private func forceReleaseAllResources() {
         stopUnlockPolling()
         inputBlocker.stop()
+        displayAssertion?.end()
+        displayAssertion = nil
         displayDimmer.deactivate()
         unlockHUD.hide()
         unlockTracker.reset()
@@ -229,12 +257,6 @@ public final class CleanupCoordinator: ObservableObject {
                 self?.handleEmergencyKeyDown(isEscapeKey: isEscapeKey)
             }
         }
-
-        inputBlocker.onFailOpenTriggered = { [weak self] in
-            Task { @MainActor in
-                self?.stopCleanup(reason: .watchdogFailOpen)
-            }
-        }
     }
 
     private func registerSystemLifecycleObservers() {
@@ -250,7 +272,7 @@ public final class CleanupCoordinator: ObservableObject {
         for name in sleepNames {
             let token = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
-                    self?.handleSystemSleepOrLock()
+                    self?.handleSystemSleepOrLock(name)
                 }
             }
             workspaceObservers.append(token)
@@ -279,7 +301,7 @@ public final class CleanupCoordinator: ObservableObject {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor in
-                    self?.handleSystemSleepOrLock()
+                    self?.handleSystemSleepOrLock(Notification.Name(rawName))
                 }
             }
             distributedObservers.append(token)
@@ -338,9 +360,9 @@ public final class CleanupCoordinator: ObservableObject {
         appObservers.append(terminateToken)
     }
 
-    private func handleSystemSleepOrLock() {
+    private func handleSystemSleepOrLock(_ event: Notification.Name) {
         if stateMachine.isCleaning {
-            stopCleanup(reason: .systemSleepOrLock)
+            stopCleanup(reason: .systemSleepOrLock, systemEvent: event)
         } else {
             forceReleaseAllResources()
         }
@@ -513,6 +535,17 @@ public final class CleanupCoordinator: ObservableObject {
         evaluateUnlockGesture(overrideState: nil)
     }
 
+    private func updateDimmerInteractionState() {
+        guard stateMachine.isCleaning, stateMachine.activeOptions?.dimDisplays == true else {
+            return
+        }
+        let interacting = isLeftCommandPressed
+            || isRightCommandPressed
+            || isHoldingUnlockGesture
+            || emergencyEscapeTapCount >= 1
+        displayDimmer.setUnlockInteractionActive(interacting)
+    }
+
     private func handleEmergencyKeyDown(isEscapeKey: Bool) {
         guard stateMachine.isCleaning else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -521,6 +554,8 @@ public final class CleanupCoordinator: ObservableObject {
 
         if triggered {
             stopCleanup(reason: .emergencyEscape)
+        } else {
+            updateDimmerInteractionState()
         }
     }
 
@@ -555,6 +590,8 @@ public final class CleanupCoordinator: ObservableObject {
         if shouldUnlock {
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
             stopCleanup(reason: .unlockGesture)
+        } else {
+            updateDimmerInteractionState()
         }
     }
 

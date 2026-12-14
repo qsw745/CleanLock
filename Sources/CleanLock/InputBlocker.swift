@@ -56,7 +56,7 @@ public final class InputBlocker: @unchecked Sendable {
 
     public var onModifierStateChanged: ((_ leftPressed: Bool, _ rightPressed: Bool) -> Void)?
     public var onKeyDownForEmergencyEscape: ((_ isEscapeKey: Bool) -> Void)?
-    public var onFailOpenTriggered: (() -> Void)?
+    private var onFailOpenTriggered: (@Sendable () -> Void)?
 
     public init() {
         _ = Self.registerAtExitOnce
@@ -76,7 +76,7 @@ public final class InputBlocker: @unchecked Sendable {
     /// 启动全局事件拦截、光标冻结（若勾选锁定鼠标）与后台看门狗
     /// - Returns: 若成功创建并挂载 CGEventTap 返回 `true`；若缺少辅助功能权限或系统拒绝则返回 `false`
     @discardableResult
-    public func start(lockKeyboard: Bool, lockMouse: Bool) -> Bool {
+    public func start(lockKeyboard: Bool, lockMouse: Bool, onFailOpen: @escaping @Sendable () -> Void) -> Bool {
         stop()
 
         let mask = Self.buildEventMask(lockKeyboard: lockKeyboard, lockMouse: lockMouse)
@@ -106,6 +106,7 @@ public final class InputBlocker: @unchecked Sendable {
 
         lock.lock()
         self.isActive = true
+        self.onFailOpenTriggered = onFailOpen
         self.lockKeyboard = lockKeyboard
         self.lockMouse = lockMouse
         self.mouseCursorFrozen = lockMouse
@@ -137,6 +138,7 @@ public final class InputBlocker: @unchecked Sendable {
         let wasActive = isActive
         let wasFrozen = mouseCursorFrozen
         isActive = false
+        onFailOpenTriggered = nil
         lockKeyboard = false
         lockMouse = false
         mouseCursorFrozen = false
@@ -222,11 +224,7 @@ public final class InputBlocker: @unchecked Sendable {
 
             // 主线程失去响应：立即从后台线程直接释放事件拦截器并恢复鼠标联动，绝不让用户锁死
             self.stop()
-            if let failOpen {
-                DispatchQueue.main.async {
-                    failOpen()
-                }
-            }
+            failOpen?()
         }
 
         lock.lock()
@@ -310,11 +308,7 @@ public final class InputBlocker: @unchecked Sendable {
 
             if burstCount >= Self.tapTimeoutMaxBurst {
                 stop()
-                if let failOpen {
-                    DispatchQueue.main.async {
-                        failOpen()
-                    }
-                }
+                failOpen?()
                 return Unmanaged.passUnretained(event)
             }
 

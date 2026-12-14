@@ -231,7 +231,13 @@ private struct UnlockHUDView: View {
                 )
         )
         .padding(8)
-        .opacity(anyKeyInteracting ? 1.0 : (coordinator.activeOptions?.dimDisplays == true ? 0.64 : 0.96))
+        .opacity(
+            anyKeyInteracting
+                ? 1.0
+                : (coordinator.activeOptions?.dimDisplays == true
+                    ? (mouseLocked ? 0.16 : 0.55)
+                    : 0.96)
+        )
         .animation(.easeInOut(duration: 0.16), value: anyKeyInteracting)
     }
 
